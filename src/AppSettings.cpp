@@ -1,34 +1,7 @@
-// Manager window: status bar, settings, engine install, opening projects, scripts, folder picks.
+// Manager window: settings, engine install, opening projects, scripts, folder picks.
 #include "AppShared.h"
 
 namespace mkmanager {
-void App::statusBar() {
-    ImGui::AlignTextToFramePadding(); // on the gutter like the editor status bar, no line above
-    if (m_job.running()) {
-        mkkit::jobLine((m_job.label() + "...").c_str(), m_job.seconds());
-        return;
-    }
-    if (m_statusError) ImGui::TextColored(theme::danger(), "%s", m_status.c_str());
-    else ImGui::TextUnformatted(m_status.c_str());
-    if (!m_jobOutput.empty()) {
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::danger()); // the failure's output, in the error color
-        const bool show = iconButton(kIconOutput, tr("Output"), true);
-        ImGui::PopStyleColor();
-        if (show) ImGui::OpenPopup("##output");
-        if (ImGui::BeginPopup("##output")) {
-            if (iconButton(kIconCopy, tr("Copy"), true)) SDL_SetClipboardText(m_jobOutput.c_str());
-            ImGui::InputTextMultiline("##text", m_jobOutput.data(), m_jobOutput.size() + 1,
-                                      ImVec2(ImGui::GetMainViewport()->WorkSize.x * 0.8f, ImGui::GetTextLineHeight() * 20),
-                                      ImGuiInputTextFlags_ReadOnly);
-            ImGui::EndPopup();
-        }
-    }
-    if (m_statusError) { // a failure stays until closed
-        ImGui::SameLine();
-        if (iconButton(kIconCancel, tr("Close"), true)) m_status.clear();
-    }
-}
 
 // Settings: a modal with General and Engines on its left (the things people change now and then; docs/UX_REVIEW.md 3.4)
 void App::settingsPopup() {
@@ -39,8 +12,12 @@ void App::settingsPopup() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x * 0.8f, viewport->WorkSize.y * 0.8f));
+    m_settingsShown = false;
     if (!ImGui::BeginPopupModal("##settings", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) return;
+    m_settingsShown = true;
     const float dpi = ImGui::GetStyle().FontScaleDpi;
+    // The strip moves in here: the one below can't be clicked while Settings is open, and engines are installed from this page
+    const float strip = statusVisible() ? ImGui::GetFrameHeightWithSpacing() : 0.0f;
     {
         theme::FontScope font(theme::kSubtitle, true);
         ImGui::TextUnformatted(tr("Settings"));
@@ -58,7 +35,7 @@ void App::settingsPopup() {
     const Item items[] = {{SettingsPage::General, kIconSettings, tr("General")}, {SettingsPage::Engines, kIconEngines, tr("Engines")}};
     // Nav items: padded off the panel's edges, each label vertically centered with a gap from the left wall
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * dpi, 8.0f * dpi));
-    ImGui::BeginChild("##settingsnav", ImVec2(190.0f * dpi, 0), ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::BeginChild("##settingsnav", ImVec2(190.0f * dpi, -strip), ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar();
     const float itemHeight = 40.0f * dpi;
     for (const Item& item : items) {
@@ -77,10 +54,11 @@ void App::settingsPopup() {
     }
     ImGui::EndChild();
     ImGui::SameLine();
-    ImGui::BeginChild("##settingspage", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::BeginChild("##settingspage", ImVec2(0, -strip), ImGuiChildFlags_AlwaysUseWindowPadding);
     if (m_settingsPage == SettingsPage::General) generalSettings();
     else enginesTab();
     ImGui::EndChild();
+    if (strip > 0.0f) statusBar();
     ImGui::EndPopup();
 }
 
@@ -112,7 +90,26 @@ void App::generalSettings() {
             ImGui::EndCombo();
         }
         ImGui::SameLine();
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("%s", tr("The editor and the tools use the same language."));
+        ImGui::PopTextWrapPos();
+    }
+    // The size of text and controls on top of the display's own scale; this window only
+    {
+        static constexpr int kScales[] = {75, 90, 100, 110, 125, 150, 175, 200};
+        const auto text = [](int percent) { return std::to_string(percent) + "%"; };
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(tr("Size of text and buttons"));
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110.0f * ImGui::GetStyle().FontScaleDpi);
+        if (ImGui::BeginCombo("##uiscale", text(m_uiScale).c_str())) {
+            for (const int percent : kScales)
+                if (ImGui::Selectable(text(percent).c_str(), percent == m_uiScale)) {
+                    m_uiScale = percent;
+                    writeSetting("uiScale", percent == 100 ? std::string() : std::to_string(percent));
+                }
+            ImGui::EndCombo();
+        }
     }
     languagePacks();
     ImGui::Spacing();
@@ -128,7 +125,9 @@ void App::generalSettings() {
 
     ImGui::Spacing();
     ImGui::SeparatorText(tr("Shared build cache"));
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("%s", tr("Optional: a ccache storage address your team shares (http://host:8080|layout=bazel, file:/mnt/team/ccache). Builds on Linux and macOS fetch what a team mate already compiled; changes apply after a restart."));
+    ImGui::PopTextWrapPos();
     ImGui::SetNextItemWidth(-1);
     if (ImGui::InputTextWithHint("##buildcache", tr("Empty: every PC compiles for itself"), m_buildCache, sizeof(m_buildCache), ImGuiInputTextFlags_EnterReturnsTrue) || ImGui::IsItemDeactivatedAfterEdit())
         saveBuildCache(m_buildCache);
@@ -143,9 +142,7 @@ void App::generalSettings() {
         const std::string installed = mkcontract::joinPath(userDirectory(), "manager");
         if (base && sameDirectory(base, installed)) {
             ImGui::BeginDisabled(m_job.running());
-            if (actionButton(kIconSync, tr("Update and Restart"), true) &&
-                m_job.start(tr("Manager update"), powershellArgs(installerScript(), {"update", "-Index", releaseIndex(), "-To", installed})))
-                m_jobUpdatesManager = true;
+            if (actionButton(kIconSync, tr("Update and Restart"), true)) updateManager();
             ImGui::EndDisabled();
         }
     }
@@ -158,6 +155,18 @@ void App::generalSettings() {
         ImGui::CloseCurrentPopup();
     }
     ImGui::SetItemTooltip("%s", m_shell.commands.shortcutOf("Keyboard Shortcuts").c_str());
+}
+
+void App::updateManager() {
+    startJob(jobSpec(tr("Manager update"),
+                     powershellArgs(installerScript(), {"update", "-Index", releaseIndex(), "-To", mkcontract::joinPath(userDirectory(), "manager")}),
+                     mkkit::StopMode::Ask, "update"));
+}
+
+void App::installLanguage(const std::string& code) {
+    queueJob(jobSpec(trf("Install language %s", code.c_str()),
+                     powershellArgs(installerScript(), {"language", "-Index", releaseIndex(), "-Name", code, "-Root", languagesRoot()}), mkkit::StopMode::Ask,
+                     jobKey({"language", code})));
 }
 
 // Editor language packs (docs: engine DECISIONS 2026-12-16 "Language packs"): one row per pack in the release index, then the installed ones the
@@ -180,23 +189,14 @@ void App::languagePacks() {
         const bool newer = release && have && versionLess(installed, release->version);
         if (release && (!have || newer)) {
             ImGui::SameLine();
-            if (actionButton(have ? kIconSync : kIconDownload, have ? tr("Update") : tr("Install")) &&
-                m_job.start(trf("Install language %s", code.c_str()),
-                            powershellArgs(installerScript(), {"language", "-Index", releaseIndex(), "-Name", code, "-Root", languagesRoot()}))) {
-                m_jobChangesLanguage = true;
-                m_status.clear();
-                m_jobOutput.clear();
-            }
+            if (actionButton(have ? kIconSync : kIconDownload, have ? tr("Update") : tr("Install"))) installLanguage(code);
         }
         if (have) {
             ImGui::SameLine();
-            if (actionButton(kIconRemove, tr("Remove")) &&
-                m_job.start(trf("Remove language %s", code.c_str()),
-                            powershellArgs(installerScript(), {"removelanguage", "-Name", code, "-Root", languagesRoot()}))) {
-                m_jobChangesLanguage = true;
-                m_status.clear();
-                m_jobOutput.clear();
-            }
+            if (actionButton(kIconRemove, tr("Remove")))
+                startJob(jobSpec(trf("Remove language %s", code.c_str()),
+                                 powershellArgs(installerScript(), {"removelanguage", "-Name", code, "-Root", languagesRoot()}), mkkit::StopMode::None,
+                                 jobKey({"removelanguage", code})));
         }
         ImGui::EndDisabled();
         ImGui::PopID();
@@ -229,7 +229,7 @@ std::vector<const ToolRelease*> App::toolsForEngine(const std::string& version) 
 void App::requestEngineInstall(const Release& release) {
     const std::vector<const ToolRelease*> tools = toolsForEngine(release.version);
     if (tools.empty()) {
-        installEngine(release);
+        installEngine(release.version);
         return;
     }
     m_engineToInstall = release;
@@ -265,14 +265,13 @@ void App::engineInstallPopup() {
     ImGui::TextUnformatted(trf("Total %.0f MB", total / (1024.0 * 1024.0)).c_str());
     ImGui::Spacing();
     bool close = false;
-    ImGui::BeginDisabled(m_job.running());
     if (actionButton(kIconDownload, tr("Install"), true)) {
-        installEngine(m_engineToInstall);
+        std::vector<std::string> chosen;
         for (const auto& [name, on] : m_engineTools)
-            if (on) m_toolQueue.push_back(name); // after the engine: tools are matched to installed engines
+            if (on) chosen.push_back(name);
+        installEngine(m_engineToInstall.version, chosen);
         close = true;
     }
-    ImGui::EndDisabled();
     ImGui::SameLine();
     if (actionButton(kIconCancel, tr("Cancel")) || mkkit::cancelPressed()) close = true;
     if (close) {
@@ -282,13 +281,15 @@ void App::engineInstallPopup() {
     ImGui::EndPopup();
 }
 
-void App::installEngine(const Release& release) {
-    if (!m_job.start(trf("Install engine %s", release.version.c_str()),
-                     powershellArgs(installerScript(), {"engine", "-Index", releaseIndex(), "-Version", release.version, "-Root", enginesRoot()})))
-        return;
-    m_jobInstallsEngine = true;
-    setStatus(trf("Installing engine %s...", release.version.c_str()), false);
-    m_jobOutput.clear();
+// The tools picked with it wait in the queue: they are matched to installed engines, and aren't installed when the engine isn't
+void App::installEngine(const std::string& version, const std::vector<std::string>& tools) {
+    if (jobState(jobKey({"engine", version})) != JobState::None) return;
+    std::string names;
+    for (const std::string& t : tools) names += (names.empty() ? "" : ",") + t;
+    const std::string key = names.empty() ? jobKey({"engine", version}) : jobKey({"engine", version, names});
+    queueJob(jobSpec(trf("Install engine %s", version.c_str()),
+                     powershellArgs(installerScript(), {"engine", "-Index", releaseIndex(), "-Version", version, "-Root", enginesRoot()}), mkkit::StopMode::Ask, key));
+    for (const std::string& t : tools) installTool(t, key);
 }
 
 void App::openProject(const Project& project) {
@@ -319,16 +320,13 @@ void App::openProject(const Project& project) {
     m_catalog.addRecent(project.directory); // the editor adds it too when opening, but this fixes the list order right away
     setStatus(trf("Opened %s", project.name.c_str()) + repointed, false);
     // The editor takes over from here: the Manager closes, unless a job of its own still runs
-    if (!m_job.running() || m_jobChecksToolchain || m_jobListsReleases) quitRequested = true;
+    if ((!m_job.running() || m_job.quiet()) && m_job.waiting().empty()) quitRequested = true;
     else reload();
 }
 
 void App::runScript(const std::string& label, const std::string& script, const std::vector<std::string>& args,
                     const std::string& addOnSuccess) {
-    if (!m_job.start(label, powershellArgs(script, args))) return;
-    m_jobAdd = addOnSuccess;
-    m_status.clear();
-    m_jobOutput.clear();
+    if (startJob(jobSpec(label, powershellArgs(script, args)))) m_jobAdd = addOnSuccess;
 }
 
 void App::pickFolder(int purpose, const std::string& project) {
@@ -360,14 +358,7 @@ void App::takePickedFolder() {
     }
     if (picked.empty()) return;
     if (purpose == 0) {
-        Project p;
-        if (!readProject(picked, p)) {
-            setStatus(trf("%s has no mealkit.project", picked.c_str()), true);
-            return;
-        }
-        m_catalog.addRecent(p.directory);
-        m_selected = p.directory;
-        setStatus(trf("Imported %s", p.name.c_str()), false);
+        if (!importProject(picked)) return;
     } else if (purpose == 1) {
         Engine e;
         if (!readEngine(picked, e)) {
@@ -409,8 +400,7 @@ void App::takePickedFolder() {
         m_confirmMoveFor = m_pickProject;
         m_confirmMoveTo = to;
     } else if (purpose == 7) { // [Mods...] > [Prepare Models...]: the mod folder to cook
-        if (m_modCookTool.empty() || !m_job.start(trf("Prepare models in %s", picked.c_str()), {m_modCookTool, picked})) return;
-        m_jobOutput.clear();
+        if (m_modCookTool.empty() || !startJob(jobSpec(trf("Prepare models in %s", picked.c_str()), {m_modCookTool, picked}))) return;
         setStatus(trf("Preparing models in %s...", picked.c_str()), false);
         return;
     } else if (purpose == 6) { // where [Get Game] puts the game

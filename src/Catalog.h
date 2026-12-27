@@ -154,6 +154,8 @@ std::string installedFolder(const std::string& output);
 std::string releaseIndex();
 // Folder name a cloned game gets: the last part of its git address without ".git" ("https://github.com/x/FuseTag.git" -> "FuseTag"); blank if none
 std::string repoFolderName(const std::string& address);
+// The window's list of finished jobs (mkkit::Jobs::keepHistory): <user folder>\manager_jobs.txt
+std::string jobsFile();
 // Where installed engines go: <user folder>\engines (%LOCALAPPDATA%\MealKit\engines)
 std::string enginesRoot();
 
@@ -211,6 +213,8 @@ inline bool setProjectEngine(const std::string& projectDirectory, const std::str
 bool setProjectIcon(const std::string& projectDirectory, const std::string& pngFile, std::string& error);
 
 bool readProject(const std::string& directory, Project& out);
+// What was dragged into the window (or named with --import) as a project folder: a mealkit.project file stands for the folder it is in
+std::string droppedProject(const std::string& path);
 bool readEngine(const std::string& directory, Engine& out);
 
 class Catalog {
@@ -244,6 +248,9 @@ public:
     // A project now lives in another folder (moved, or found again): the list points there, at the top, and keeps its favorite mark
     void replaceProject(const std::string& from, const std::string& to);
     void addEngine(const std::string& directory);
+    // Names of the listed projects that open with this engine. While there are any it can't be taken off the list: their engine lines put it there
+    std::vector<std::string> projectsUsing(const Engine& engine) const;
+    void removeEngine(const std::string& directory); // from the list only (the folder stays); load() reads the list again
 
 private:
     std::vector<Project> m_projects;

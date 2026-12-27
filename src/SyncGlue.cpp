@@ -3,6 +3,7 @@
 #include "AppShared.h"
 #include "Catalog.h"
 #include "Job.h"
+#include "Strings.h"
 
 namespace mkmanager {
 namespace {
@@ -22,7 +23,7 @@ bool installEngineVersion(const std::string& version, std::string& log) {
         return false;
     }
     std::string output;
-    const int code = runProcess(powershellArgs(installerScript(), {"engine", "-Index", index, "-Version", version, "-Root", enginesRoot()}), output);
+    const int code = runLong(powershellArgs(installerScript(), {"engine", "-Index", index, "-Version", version, "-Root", enginesRoot()}), output, mkkit::StopMode::Ask);
     log += output;
     const std::string folder = installedFolder(output);
     if (code != 0 || folder.empty()) return false;
@@ -34,6 +35,8 @@ bool installEngineVersion(const std::string& version, std::string& log) {
 
 Sync makeProjectSync(const std::string& directory) {
     SyncHooks hooks;
+    hooks.runLong = [](const std::vector<std::string>& args, std::string& output) { return runLong(args, output); };
+    hooks.stopped = stopWanted;
     hooks.ensureEngine = [](const std::string& version, std::string& log) {
         Catalog catalog;
         catalog.load();
@@ -55,7 +58,8 @@ Sync makeProjectSync(const std::string& directory) {
             return false;
         }
         // The installed engine's own script builds the game against it; mealkit.project's engine line (a folder of another PC) isn't needed
-        const int code = runProcess(powershellArgs(pathJoin(engine->directory, "tools/build.ps1"), {"-Project", directory, "-Config", "Editor"}), log);
+        showStep(trn("Building the game code"));
+        const int code = runLong(powershellArgs(pathJoin(engine->directory, "tools/build.ps1"), {"-Project", directory, "-Config", "Editor"}), log);
         return code == 0;
     };
     return Sync(directory, runProcess, hooks);

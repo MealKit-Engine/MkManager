@@ -372,6 +372,7 @@ std::string repoFolderName(const std::string& address) {
     return name == "." || name == ".." ? std::string() : name;
 }
 
+std::string jobsFile() { return joinPath(userDirectory(), "manager_jobs.txt"); }
 std::string enginesRoot() { return joinPath(userDirectory(), "engines"); }
 
 bool readProject(const std::string& directory, Project& out) {
@@ -379,6 +380,11 @@ bool readProject(const std::string& directory, Project& out) {
     if (!mkcontract::readProject(directory, out)) return false;
     out.modified = mkcontract::projectModified(out.directory);
     return true;
+}
+
+std::string droppedProject(const std::string& path) {
+    const std::filesystem::path p = mkcontract::pathOf(path);
+    return p.filename() == mkcontract::kProjectFile ? mkcontract::utf8Of(p.parent_path()) : path;
 }
 
 bool readEngine(const std::string& directory, Engine& out) {
@@ -499,6 +505,19 @@ void Catalog::addRecent(const std::string& directory) { mkcontract::addRecentPro
 void Catalog::removeRecent(const std::string& directory) { mkcontract::removeRecentProject(directory); }
 void Catalog::setFavorite(const std::string& directory, bool favorite) { mkcontract::setFavoriteProject(directory, favorite); }
 void Catalog::addEngine(const std::string& directory) { mkcontract::addEngine(directory); }
+std::vector<std::string> Catalog::projectsUsing(const Engine& engine) const {
+    std::vector<std::string> out;
+    for (const Project& p : m_projects) {
+        const Engine* used = p.valid ? engineFor(p) : nullptr;
+        if (used && sameDirectory(used->directory, engine.directory)) out.push_back(p.name);
+    }
+    return out;
+}
+void Catalog::removeEngine(const std::string& directory) {
+    std::vector<std::string> list = mkcontract::addedEngines();
+    std::erase_if(list, [&](const std::string& d) { return sameDirectory(d, directory); });
+    writeList(mkcontract::userPath(mkcontract::kEngines), list);
+}
 void Catalog::replaceProject(const std::string& from, const std::string& to) {
     bool favorite = false;
     for (const Project& p : m_projects)

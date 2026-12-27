@@ -2,6 +2,8 @@
 //   mkmanager_tests   PASS or FAILED at the end
 #include "Catalog.h"
 #include "DesktopEntries.h"
+#include "Get.h"
+#include "GitProgress.h"
 #include "Job.h"
 #include "Strings.h"
 #include "History.h"
@@ -662,12 +664,160 @@ void testSync(const fs::path& root) {
     CHECK(gitOut(origin, {"rev-parse", "main"}) != gitOut(b, {"rev-parse", "HEAD"})); // not pushed
     (void)remoteBefore;
 
-    // 6. No connection: my changes are committed here and the sync says so
+    // 6. Stopped while the received code is built: this PC keeps the version that works, and the next sync goes on with the merge as it was resolved
+    gitOut(a, {"reset", "--hard", "origin/main"});
+    write(a / "code.txt", "good3\n");
+    write(a / "data/a.txt", "stop A\n");
+    CHECK(sync(a).start().state == SyncState::Done);
+    write(b / "data/a.txt", "stop B\n");
+    CHECK(sync(b).start().state == SyncState::Conflicts);
+    bool asked = false;
+    SyncHooks stopping = hooksFor(b);
+    stopping.stopped = [&] { return asked; };
+    stopping.build = [&](std::string&) {
+        asked = true;
+        return false;
+    };
+    r = Sync(str(b), runGit, stopping).resolve({{"data/a.txt", true}});
+    CHECK(r.state == SyncState::Stopped && parseSyncResult(formatSyncResult(r)).state == SyncState::Stopped && syncExitCode(r.state) == 7);
+    CHECK(readText(b / "code.txt") != "good3\n" && readText(b / "data/a.txt") == "stop B\n" && gitOut(b, {"status", "--porcelain"}).empty());
+    r = sync(b).start();
+    CHECK(r.state == SyncState::Done && readText(b / "data/a.txt") == "stop B\n" && readText(b / "code.txt") == "good3\n"); // not asked again
+    CHECK(gitOut(b, {"for-each-ref", "refs/mealkit"}).empty());
+
+    // Stopped the same way, but I went on working: my new change is merged too
+    CHECK(sync(a).start().state == SyncState::Done);
+    write(a / "data/c.txt", "c\n");
+    CHECK(sync(a).start().state == SyncState::Done);
+    asked = false;
+    CHECK(Sync(str(b), runGit, stopping).start().state == SyncState::Stopped && !fs::exists(b / "data/c.txt"));
+    write(b / "data/later.txt", "later\n");
+    r = sync(b).start();
+    CHECK(r.state == SyncState::Done && fs::exists(b / "data/c.txt") && readText(b / "data/later.txt") == "later\n");
+
+    // Stopped while git fetches: my change is committed, nothing else happened
+    write(b / "data/early.txt", "e\n");
+    SyncHooks early = hooksFor(b);
+    asked = false;
+    early.stopped = [&] { return asked; };
+    early.runLong = [&](const std::vector<std::string>&, std::string&) {
+        asked = true;
+        return 130;
+    };
+    CHECK(Sync(str(b), runGit, early).start().state == SyncState::Stopped && gitOut(b, {"status", "--porcelain"}).empty());
+
+    // 7. No connection: my changes are committed here and the sync says so
     gitOut(b, {"remote", "set-url", "origin", str(root / "missing.git")});
     write(b / "data/offline.txt", "o\n");
     r = sync(b).start();
     CHECK(r.state == SyncState::Offline);
     CHECK(gitOut(b, {"status", "--porcelain"}).empty() && gitOut(b, {"log", "-1", "--format=%s"}).find("Sync") == 0);
+}
+
+// ---- What git prints while it works ----
+void testGitProgress() {
+    mkkit::JobProgress p;
+    CHECK(readGitProgress("Receiving objects:  45% (450/1000), 12.50 MiB | 1.20 MiB/s", p));
+    CHECK(p.what == "Receiving" && p.fraction > 0.44f && p.fraction < 0.46f && p.done == 13107200u);
+    CHECK(readGitProgress("Downloading LFS objects:  50% (1/2), 3.5 MB | 1.2 MB/s", p) && p.done == 3500000u && p.what == "Receiving big files");
+    CHECK(readGitProgress("Receiving objects: 100% (3/3), 262 bytes | 262.00 KiB/s, done.", p) && p.done == 262u);
+    CHECK(readGitProgress("Updating files:  10% (1/10)", p) && p.done == 0u && p.what == "Writing files");
+    CHECK(!readGitProgress("remote: Counting objects: 100% (3/3), done.", p) && !readGitProgress("Receiving objects: some", p) && !readGitProgress("", p));
+}
+
+// ---- Get Game: stopped after each step and asked again ----
+void testGet(const fs::path& root) {
+    std::string out;
+    if (!gitAvailable(runGit)) return;
+    const bool lfs = runGit({"git", "lfs", "version"}, out) == 0;
+    const fs::path origin = root / "origin.git", seed = root / "seed";
+    runGit({"git", "init", "--bare", "--initial-branch=main", str(origin)}, out);
+    runGit({"git", "clone", str(origin), str(seed)}, out);
+    gitOut(seed, {"config", "user.name", "Tester"});
+    gitOut(seed, {"config", "user.email", "t@example.com"});
+    gitOut(seed, {"checkout", "-b", "main"});
+    write(seed / "mealkit.project", "@format project 1\nname G\n");
+    if (lfs) {
+        gitOut(seed, {"lfs", "install", "--local"});
+        write(seed / ".gitattributes", "*.big filter=lfs diff=lfs merge=lfs -text\n");
+        write(seed / "data/a.big", "a big file\n");
+    }
+    gitOut(seed, {"add", "-A"});
+    gitOut(seed, {"commit", "-m", "one"});
+    write(seed / "data/b.txt", "b\n");
+    gitOut(seed, {"add", "-A"});
+    gitOut(seed, {"commit", "-m", "two"});
+    gitOut(seed, {"tag", "v1"});
+    gitOut(seed, {"push", "origin", "main", "v1"});
+    const std::string path = origin.generic_string();
+    const std::string address = (path[0] == '/' ? "file://" : "file:///") + path;
+
+    // Long steps: ls-remote, fetch, (lfs pull), fetch. stopAt n: the n-th is ended by a stop
+    int steps = 0, stopAt = 0;
+    bool asked = false;
+    GetHooks hooks;
+    hooks.run = runGit;
+    hooks.runLong = [&](const std::vector<std::string>& args, std::string& output) {
+        if (++steps == stopAt) {
+            asked = true;
+            return 130;
+        }
+        return runGit(args, output);
+    };
+    hooks.stopped = [&] { return asked; };
+    const auto get = [&](const fs::path& to, int stop) {
+        steps = 0;
+        stopAt = stop;
+        asked = false;
+        return getGame(address, str(to), hooks).state;
+    };
+
+    const fs::path game = root / "game";
+    CHECK(get(game, 1) == GetState::Stopped && !fs::exists(game)); // nothing came in yet: no folder left behind
+    CHECK(get(game, 2) == GetState::Stopped && !fs::exists(game));
+    const int last = lfs ? 4 : 3;
+    CHECK(get(game, 3) == GetState::Stopped && fs::exists(game / "data/b.txt") && unfinishedGet(str(game)) == address);
+    CHECK(getGame("https://example.com/other.git", str(game), hooks).state == GetState::Failed); // another game's folder
+    if (lfs) {
+        CHECK(readText(game / "data/a.big").rfind("version https://git-lfs", 0) == 0); // still the pointer
+        CHECK(get(game, 2) == GetState::Stopped && readText(game / "data/a.big") == "a big file\n"); // the first steps aren't done again
+    }
+    CHECK(gitOut(game, {"rev-parse", "--is-shallow-repository"}).find("true") == 0);
+    write(game / ".git/shallow.lock", ""); // what git leaves on Windows when it is ended
+    CHECK(get(game, 0) == GetState::Done && steps <= 2 && last >= 3);
+    CHECK(gitOut(game, {"rev-parse", "--is-shallow-repository"}).find("false") == 0 && gitOut(game, {"rev-list", "--count", "HEAD"}).find("2") == 0);
+    CHECK(gitOut(game, {"tag"}).find("v1") == 0 && gitOut(game, {"status", "--porcelain", "--branch"}).find("## main...origin/main") == 0);
+    CHECK(gitOut(game, {"status", "--porcelain"}).empty());
+    CHECK(get(game, 0) == GetState::Done && steps == 0); // only the engine was missing
+    finishGet(str(game));
+    CHECK(unfinishedGet(str(game)).empty() && get(game, 0) == GetState::Failed); // an ordinary folder now: never written over
+
+    // A wrong address leaves nothing, and a folder that was there (empty) stays
+    const fs::path empty = root / "empty";
+    fs::create_directories(empty);
+    CHECK(getGame("file://" + str(root / "missing.git"), str(empty), hooks).state == GetState::Failed && fs::exists(empty) && fs::is_empty(empty));
+    CHECK(getGame("--upload-pack=x", str(root / "x"), hooks).state == GetState::Failed && !fs::exists(root / "x"));
+}
+
+// ---- The engine list and dropped folders ----
+void testEngineList(const fs::path& root) {
+    const fs::path user = root / "user", used = root / "0.9.2", spare = root / "0.9.5", game = root / "game";
+    for (const auto& [dir, v] : {std::pair{used, "0.9.2"}, std::pair{spare, "0.9.5"}}) {
+        write(dir / "VERSION", std::string(v) + "\n");
+        write(dir / "tools" / "new_project.ps1", "#\n");
+    }
+    write(game / "mealkit.project", "@format project 1\nname Game\nengine " + str(used) + "\nengineVersion 0.9.2\n");
+    write(user / "recent_projects.txt", str(game) + "\n");
+    write(user / "engines.txt", str(used) + "\n" + str(spare) + "\n");
+    setUserDirectory(user);
+    Catalog catalog;
+    catalog.load();
+    CHECK(catalog.engines().size() == 2);
+    for (const Engine& e : catalog.engines()) CHECK(catalog.projectsUsing(e).size() == (e.version == "0.9.2" ? 1u : 0u));
+    catalog.removeEngine(str(spare));
+    catalog.load();
+    CHECK(catalog.engines().size() == 1 && catalog.engines()[0].version == "0.9.2" && fs::exists(spare / "VERSION"));
+    CHECK(droppedProject(str(game / "mealkit.project")) == str(game) && droppedProject(str(game)) == str(game));
 }
 
 void testLfs() {
@@ -774,6 +924,9 @@ int main() {
     testEngineMatching(root);
     testTemplates(root);
     testRepoFolderName();
+    testGitProgress();
+    testGet(root / "get");
+    testEngineList(root / "enginelist");
     testSync(root / "sync");
     testHistory(root / "history");
     testShare(root / "share");

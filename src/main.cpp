@@ -5,6 +5,8 @@
 //   MkManager --get <git address> [--path <location>]       clones a game, adds it to the list and installs the engine version it needs
 //   MkManager --sync <project folder> [--mine <file>]... [--received <file>]...   commit my changes, receive, build, push (prints SYNC lines, exit code: Sync.h);
 //                  after "conflicts" run it again with a choice per listed file;   --sync-abort <project folder>   gives up an open merge
+//   MkManager --import <project folder>                      adds a project folder to the list;   --remove-engine <engine folder>   takes an engine off it (the folder stays)
+//   MkManager --jobs [<number>]                               the window's last finished jobs, or one of them with its output
 //   MkManager --open <project folder>                         opens that project in its engine's editor without a window
 //   MkManager --releases | --install-engine <version> | --install-tool <name>   the release index (MEALKIT_RELEASE_INDEX) / install from it
 //   (run from a downloaded package, with SETUP beside the exe)          installs itself with shortcuts and starts the installed copy (--no-launch: doesn't start it)
@@ -12,6 +14,7 @@
 //   MkManager --version
 #include "App.h"
 #include "AppShared.h"
+#include "Get.h"
 #include "History.h"
 #include "Share.h"
 #include "Lfs.h"
@@ -69,15 +72,14 @@ int newProject(mkmanager::Catalog& catalog, const std::string& name, const std::
         return 1;
     }
     const mkmanager::Engine& engine = catalog.engines()[0];
-    mkmanager::Job job;
     std::vector<std::string> args = {"-Name", name, "-Path", path};
     if (!projectTemplate.empty()) args.insert(args.end(), {"-Template", projectTemplate}); // engines from 0.7.21
     if (!modules.empty()) args.insert(args.end(), {"-Modules", modules});                  // comma-separated source module names
-    job.start("new project", mkmanager::powershellArgs(mkcontract::joinPath(engine.directory, "tools/new_project.ps1"), args));
-    while (!job.takeFinished()) SDL_Delay(50);
-    std::printf("%s", job.output().c_str());
-    if (job.exitCode() != 0) {
-        std::printf("new project failed (exit code %d)\n", job.exitCode());
+    std::string output;
+    const int code = mkmanager::runProcess(mkmanager::powershellArgs(mkcontract::joinPath(engine.directory, "tools/new_project.ps1"), args), output);
+    std::printf("%s", output.c_str());
+    if (code != 0) {
+        std::printf("new project failed (exit code %d)\n", code);
         return 1;
     }
     catalog.addRecent(mkcontract::joinPath(path, name));
@@ -123,53 +125,51 @@ int installCommand(const std::string& version, const std::string& tool) {
     std::vector<std::string> args = {"list", "-Index", index};
     if (!tool.empty()) args = {"tool", "-Index", index, "-Name", tool, "-Root", mkmanager::toolsRoot()};
     else if (!version.empty()) args = {"engine", "-Index", index, "-Version", version, "-Root", mkmanager::enginesRoot()};
-    mkmanager::Job job;
-    job.start("install", mkmanager::powershellArgs(script, args));
-    while (!job.takeFinished()) SDL_Delay(50);
+    std::string output;
+    const int code = mkmanager::runLong(mkmanager::powershellArgs(script, args), output, mkkit::StopMode::Ask);
     if (!tool.empty()) {
-        std::printf("%s", job.output().c_str());
-        return job.exitCode();
+        std::printf("%s", output.c_str());
+        return code;
     }
     if (version.empty()) {
-        if (job.exitCode() != 0) std::printf("%s", job.output().c_str());
-        for (const mkmanager::Release& r : mkmanager::parseReleaseList(job.output()))
+        if (code != 0) std::printf("%s", output.c_str());
+        for (const mkmanager::Release& r : mkmanager::parseReleaseList(output))
             std::printf("release: %s %llu %s\n", r.version.c_str(), r.size, r.url.c_str());
-        for (const mkmanager::ToolRelease& t : mkmanager::parseToolReleases(job.output()))
+        for (const mkmanager::ToolRelease& t : mkmanager::parseToolReleases(output))
             std::printf("tool: %s %s protocol %u\n", t.name.c_str(), t.version.c_str(), t.protocol);
-        return job.exitCode();
+        return code;
     }
-    std::printf("%s", job.output().c_str());
-    const std::string folder = mkmanager::installedFolder(job.output());
-    if (job.exitCode() != 0 || folder.empty()) return 1;
+    std::printf("%s", output.c_str());
+    const std::string folder = mkmanager::installedFolder(output);
+    if (code != 0 || folder.empty()) return 1;
     mkmanager::Catalog().addEngine(folder);
     std::printf("engine %s added to the engine list\n", version.c_str());
     return 0;
 }
 
-// --get: clones a game repository (the same as the screen's [Get Game]) into <location>/<repository name>, adds it to the project list, and installs
-// the engine version its mealkit.project asks for when this PC doesn't have exactly that one (collaboration design: notes/archive/COLLABORATION_PROPOSAL)
 // --login: sign in to GitHub for git (install.ps1 login); the credential stays with git's own helper, the Manager never sees it
 // --logout: sign out of GitHub for git (install.ps1 logout)
 int logoutCommand() {
-    mkmanager::Job logout;
     const char* base = SDL_GetBasePath();
-    logout.start("sign out", mkmanager::powershellArgs(std::string(base ? base : "") + "install.ps1", {"logout"}));
-    while (!logout.takeFinished()) SDL_Delay(50);
-    std::printf("%s", logout.output().c_str());
-    return logout.exitCode() == 0 ? 0 : 1;
+    std::string output;
+    const int code = mkmanager::runProcess(mkmanager::powershellArgs(std::string(base ? base : "") + "install.ps1", {"logout"}), output);
+    std::printf("%s", output.c_str());
+    return code == 0 ? 0 : 1;
 }
 
 int loginCommand(const std::string& codeFile) {
-    mkmanager::Job login;
     std::vector<std::string> loginArgs = {"login"};
     if (!codeFile.empty()) loginArgs.insert(loginArgs.end(), {"-Out", codeFile});
     const char* base = SDL_GetBasePath();
-    login.start("sign in", mkmanager::powershellArgs(std::string(base ? base : "") + "install.ps1", loginArgs));
-    while (!login.takeFinished()) SDL_Delay(50);
-    std::printf("%s", login.output().c_str());
-    return login.exitCode() == 0 ? 0 : 1;
+    std::string output;
+    const int code = mkmanager::runLong(mkmanager::powershellArgs(std::string(base ? base : "") + "install.ps1", loginArgs), output);
+    std::printf("%s", output.c_str());
+    return code == 0 ? 0 : 1;
 }
 
+// --get: gets a game repository (the same as the screen's [Get Game]) into <location>/<repository name>, adds it to the project list, and installs
+// the engine version its mealkit.project asks for when this PC doesn't have exactly that one (collaboration design: notes/archive/COLLABORATION_PROPOSAL).
+// Stopped or cut off, the same command goes on (Get.h); exit code 7 when it was stopped
 int getGame(mkmanager::Catalog& catalog, const std::string& address, const std::string& location) {
     const std::string name = mkmanager::repoFolderName(address);
     if (name.empty()) {
@@ -177,45 +177,33 @@ int getGame(mkmanager::Catalog& catalog, const std::string& address, const std::
         return 1;
     }
     const std::string destination = mkcontract::joinPath(location, name);
-    std::error_code ec;
-    if (std::filesystem::exists(mkcontract::pathOf(destination), ec) && !std::filesystem::is_empty(mkcontract::pathOf(destination), ec)) {
-        std::printf("%s already exists and isn't empty\n", destination.c_str());
-        return 1;
-    }
     SDL_setenv_unsafe("GIT_TERMINAL_PROMPT", "0", 1); // no hidden password question: a private repository fails with a message instead of waiting
     // Games keep big files with Git LFS: without git-lfs the clone would hold pointer text instead of the files
     if (!mkmanager::lfsAvailable(mkmanager::runProcess)) {
         std::printf("git-lfs isn't installed on this PC (Git for Windows includes it; Linux: install the git-lfs package). Install it, then get the game again.\n");
         return 1;
     }
-    mkmanager::Job clone;
-    clone.start("get game", {"git", "clone", "--", address, destination});
-    while (!clone.takeFinished()) SDL_Delay(50);
-    if (clone.exitCode() != 0) {
-        std::printf("%sgit clone failed (exit code %d). Is git installed, and can this account read the repository?\n", clone.output().c_str(), clone.exitCode());
-        if (mkmanager::needsLogin(clone.output())) {
-            std::printf("LOGIN-NEEDED\n"); // the screen offers [Sign in to GitHub] and tries again
-            return 6;
-        }
-        return 1;
-    }
-    if (mkmanager::repoUsesLfs(destination)) { // set the repository up and make sure the files themselves are here (a global git-lfs setup may be missing)
-        std::string lfsOut;
-        if (!mkmanager::lfsInstall(destination, mkmanager::runProcess, lfsOut) ||
-            mkmanager::runProcess({"git", "-C", destination, "lfs", "pull"}, lfsOut) != 0) {
-            std::printf("%scloned %s, but its LFS files couldn't be downloaded%s\n", lfsOut.c_str(), destination.c_str(),
-                        mkmanager::lfsQuota(lfsOut) ? " (the repository's LFS data quota is used up)" : "");
-            if (mkmanager::needsLogin(lfsOut)) {
-                std::printf("LOGIN-NEEDED\n");
-                return 6;
-            }
-            return 1;
-        }
+    const auto stopped = [&] {
+        std::printf("stopped. Get the game again to go on\n");
+        return 7;
+    };
+    mkmanager::GetHooks hooks;
+    hooks.run = mkmanager::runProcess;
+    hooks.runLong = [](const std::vector<std::string>& args, std::string& output) { return mkmanager::runLong(args, output); };
+    hooks.stopped = mkmanager::stopWanted;
+    const mkmanager::GetResult got = mkmanager::getGame(address, destination, hooks);
+    if (got.state == mkmanager::GetState::Stopped) return stopped();
+    if (got.state != mkmanager::GetState::Done) {
+        std::printf("%s\n", got.detail.c_str());
+        if (got.state != mkmanager::GetState::LoginNeeded) return 1;
+        std::printf("LOGIN-NEEDED\n"); // the screen offers [Sign in to GitHub] and tries again
+        return 6;
     }
     catalog.addRecent(destination);
     mkmanager::Project project;
     if (!mkmanager::readProject(destination, project)) {
-        std::printf("cloned %s, but it has no mealkit.project\n", destination.c_str());
+        mkmanager::finishGet(destination);
+        std::printf("got %s, but it has no mealkit.project\n", destination.c_str());
         return 1;
     }
     catalog.load();
@@ -224,13 +212,56 @@ int getGame(mkmanager::Catalog& catalog, const std::string& address, const std::
     if (!exact && !project.engineVersion.empty()) {
         std::printf("engine %s is needed, installing it\n", project.engineVersion.c_str());
         if (installCommand(project.engineVersion, std::string()) != 0) {
-            std::printf("cloned %s, but engine %s couldn't be installed\n", destination.c_str(), project.engineVersion.c_str());
+            if (mkmanager::stopWanted()) return stopped();
+            std::printf("the game is in %s, but engine %s couldn't be installed\n", destination.c_str(), project.engineVersion.c_str());
             return 1;
         }
         catalog.load();
     }
+    mkmanager::finishGet(destination);
     std::printf("got %s (engine %s)\n", destination.c_str(), project.engineVersion.c_str());
     return 0;
+}
+
+// --import: a project folder (or its mealkit.project) into the list, as dragging it into the window does
+int importProject(mkmanager::Catalog& catalog, const std::string& path) {
+    mkmanager::Project project;
+    if (!mkmanager::readProject(mkmanager::droppedProject(path), project)) {
+        std::printf("%s has no mealkit.project\n", path.c_str());
+        return 1;
+    }
+    catalog.addRecent(project.directory);
+    std::printf("imported %s: %s\n", project.name.c_str(), project.directory.c_str());
+    return 0;
+}
+
+// --remove-engine: off the list, the folder stays
+int removeEngine(mkmanager::Catalog& catalog, const std::string& folder) {
+    for (const mkmanager::Engine& e : catalog.engines()) {
+        if (!mkmanager::sameDirectory(e.directory, folder)) continue;
+        const std::vector<std::string> users = catalog.projectsUsing(e);
+        for (const std::string& name : users) std::printf("%s uses it\n", name.c_str());
+        if (!users.empty()) return 1;
+        catalog.removeEngine(folder);
+        std::printf("took engine %s off the list, its folder stays: %s\n", e.version.c_str(), folder.c_str());
+        return 0;
+    }
+    std::printf("%s is not in the engine list\n", folder.c_str());
+    return 1;
+}
+
+// --jobs: the last finished jobs of the window, newest first; --jobs <number> also prints that one's output (1 = the newest)
+int printJobs(int number) {
+    mkkit::Jobs jobs;
+    jobs.keepHistory(mkmanager::jobsFile());
+    int i = 0;
+    for (const mkkit::JobRecord& r : jobs.history()) {
+        if (++i != number && number > 0) continue;
+        std::printf("%d %s %s (%.0f s)\n", i, r.outcome == mkkit::JobOutcome::Done ? "done" : r.outcome == mkkit::JobOutcome::Stopped ? "stopped" : "failed", r.label.c_str(),
+                    r.seconds);
+        if (number > 0) std::printf("%s", r.output.c_str());
+    }
+    return number > i ? 1 : 0;
 }
 
 // --sync / --sync-abort: the screen's [Sync] runs this as a job (the same code, a process of its own), scripts can too
@@ -309,12 +340,11 @@ int setupFromPackage(bool launch) {
     const std::string from = mkcontract::normalizeDirectory(base ? base : "");
     const std::string to = mkcontract::joinPath(mkmanager::userDirectory(), "manager");
     if (from.empty() || !SDL_GetPathInfo(mkcontract::joinPath(from, "SETUP").c_str(), nullptr) || mkcontract::sameDirectory(from, to)) return -1;
-    mkmanager::Job job;
-    job.start("setup", mkmanager::powershellArgs(mkcontract::joinPath(from, "install.ps1"), {"self", "-From", from, "-To", to}));
-    while (!job.takeFinished()) SDL_Delay(50);
-    std::printf("%s", job.output().c_str());
-    if (job.exitCode() != 0) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "MkManager", ("Installing MkManager failed.\n\n" + job.output()).c_str(), nullptr);
+    std::string output;
+    const int code = mkmanager::runProcess(mkmanager::powershellArgs(mkcontract::joinPath(from, "install.ps1"), {"self", "-From", from, "-To", to}), output);
+    std::printf("%s", output.c_str());
+    if (code != 0) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "MkManager", ("Installing MkManager failed.\n\n" + output).c_str(), nullptr);
         return 1;
     }
     if (!launch) return 0;
@@ -432,7 +462,10 @@ int main(int argc, char** argv) {
     int historyLimit = 200;
     std::string shareFolder, shareTitle, shareDialogFolder;
     bool shareBack = false;
-    std::string loginCodeFile, installVersion, installTool, askEngine, modsDialog, getAddress, syncFolder, syncDialog;
+    std::string loginCodeFile, installVersion, installTool, askEngine, modsDialog, getAddress, syncFolder, syncDialog, importFolder, engineToRemove;
+    std::vector<std::string> drops;
+    int jobsNumber = -1;
+    bool jobsDialog = false;
     std::map<std::string, bool> syncChoices;
     bool syncAbort = false;
     for (int i = 1; i < argc; ++i) {
@@ -444,6 +477,11 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--path") == 0 && i + 1 < argc) newPath = argv[++i];
         else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) open = argv[++i];
         else if (std::strcmp(argv[i], "--get") == 0 && i + 1 < argc) getAddress = argv[++i];
+        else if (std::strcmp(argv[i], "--import") == 0 && i + 1 < argc) importFolder = argv[++i];
+        else if (std::strcmp(argv[i], "--remove-engine") == 0 && i + 1 < argc) engineToRemove = argv[++i];
+        else if (std::strcmp(argv[i], "--jobs") == 0) jobsNumber = i + 1 < argc && std::atoi(argv[i + 1]) > 0 ? std::atoi(argv[++i]) : 0;
+        else if (std::strcmp(argv[i], "--jobs-dialog") == 0) jobsDialog = true;
+        else if (std::strcmp(argv[i], "--drop") == 0 && i + 1 < argc) drops.push_back(argv[++i]); // screen checks: as if dragged into the window
         else if (std::strcmp(argv[i], "--sync-dialog") == 0 && i + 1 < argc) syncDialog = argv[++i];
         else if (std::strcmp(argv[i], "--sync") == 0 && i + 1 < argc) syncFolder = argv[++i];
         else if (std::strcmp(argv[i], "--sync-abort") == 0 && i + 1 < argc) syncFolder = argv[++i], syncAbort = true;
@@ -493,6 +531,8 @@ int main(int argc, char** argv) {
         }
     }
     if (uninstall) return uninstallManager(assumeYes);
+    if (!syncFolder.empty() || !getAddress.empty() || !installVersion.empty() || !installTool.empty() || loginOnly) mkmanager::watchInterrupt();
+    if (jobsNumber >= 0) return printJobs(jobsNumber);
     if (!syncFolder.empty()) return syncCommand(syncFolder, syncChoices, syncAbort);
     mkmanager::applyBuildCache(); // the sync's game build and every other job below inherit the team cache
     if (!shareFolder.empty()) return shareCommand(shareBack, shareFolder, shareTitle);
@@ -502,11 +542,12 @@ int main(int argc, char** argv) {
     if (logoutOnly) return logoutCommand();
     removeOldExe();
     if (releases || !installVersion.empty() || !installTool.empty()) return installCommand(installVersion, installTool);
-    if (common.frames == 0 && !list && newName.empty() && open.empty() && getAddress.empty()) {
+    const bool windowless = list || !newName.empty() || !open.empty() || !getAddress.empty() || !importFolder.empty() || !engineToRemove.empty();
+    if (common.frames == 0 && !windowless) {
         const int setup = setupFromPackage(!noLaunch);
         if (setup >= 0) return setup;
     }
-    if (list || !newName.empty() || !open.empty() || !getAddress.empty()) { // windowless commands
+    if (windowless) {
         if (!engine.empty()) {
             mkmanager::Engine probe;
             if (mkmanager::readEngine(engine, probe)) mkmanager::Catalog().addEngine(engine);
@@ -516,6 +557,8 @@ int main(int argc, char** argv) {
         if (!newName.empty()) return newProject(catalog, newName, newPath.empty() ? "." : newPath, newTemplate, newModules);
         if (!open.empty()) return openProject(catalog, open);
         if (!getAddress.empty()) return getGame(catalog, getAddress, newPath.empty() ? "." : newPath);
+        if (!importFolder.empty()) return importProject(catalog, importFolder);
+        if (!engineToRemove.empty()) return removeEngine(catalog, engineToRemove);
         return printList(catalog);
     }
 
@@ -554,6 +597,8 @@ int main(int argc, char** argv) {
         if (!shareDialogFolder.empty()) app.showShare(shareDialogFolder);
         if (!askEngine.empty()) app.showEngineInstall(askEngine);
         if (!modsDialog.empty()) app.showMods(modsDialog);
+        if (jobsDialog) app.showJobs();
+        for (const std::string& path : drops) app.dropPath(path);
         if (!syncDialog.empty()) {
             std::vector<std::string> files;
             for (size_t from = 0; from <= syncDialog.size();) {
@@ -567,7 +612,9 @@ int main(int argc, char** argv) {
     };
     hooks.event = [&](const SDL_Event& event) {
         if (event.type == SDL_EVENT_WINDOW_MOVED || event.type == SDL_EVENT_WINDOW_RESIZED) trackPlacement(app.window, normal);
+        if (event.type == SDL_EVENT_DROP_FILE && event.drop.data) app.dropPath(event.drop.data);
     };
+    hooks.uiScale = [&] { return app.uiScale(); };
     hooks.frame = [&](double) { app.frame(); };
     hooks.done = [&] { return app.quitRequested; };
     hooks.stop = [&] {

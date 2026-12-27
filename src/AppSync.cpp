@@ -2,6 +2,7 @@
 // The sync itself runs as a job of its own process (MkManager --sync, main.cpp): the status bar, the busy state and the output
 // view of every other job come with it. This file starts it, reads its SYNC lines (Sync.h) and asks which file to keep when both sides changed one.
 #include "AppShared.h"
+#include "Get.h"
 
 namespace mkmanager {
 namespace {
@@ -35,26 +36,23 @@ bool App::isGitProject(const std::string& directory) {
 }
 
 void App::startSetup(const char* what) {
-    if (!m_job.start(trf("Installing %s", what), powershellArgs(installerScript(), {"setup", "-Name", what}))) return;
+    if (!startJob(jobSpec(trf("Installing %s", what), powershellArgs(installerScript(), {"setup", "-Name", what})))) return;
     m_jobSetup = true;
-    m_jobOutput.clear();
     setStatus(trf("Installing %s...", what), false);
 }
 
 void App::startLogin() {
     std::remove(loginCodeFile().c_str()); // no code from an earlier sign-in
-    if (!m_job.start(tr("Sign in to GitHub"), {managerExe(), "--login", "--login-code-file", loginCodeFile()})) return;
+    if (!startJob(jobSpec(tr("Sign in to GitHub"), {managerExe(), "--login", "--login-code-file", loginCodeFile()}, mkkit::StopMode::Ask))) return;
     m_jobLogin = true;
     m_loginCode.clear();
     m_openLoginWait = true;
-    m_jobOutput.clear();
     setStatus(tr("Finish signing in to GitHub in the browser window..."), false);
 }
 
 void App::startLogout() {
-    if (!m_job.start(tr("Sign out of GitHub"), {managerExe(), "--logout"})) return;
+    if (!startJob(jobSpec(tr("Sign out of GitHub"), {managerExe(), "--logout"}))) return;
     m_jobLogout = true;
-    m_jobOutput.clear();
     setStatus(tr("Signing out of GitHub..."), false);
 }
 
@@ -114,7 +112,7 @@ void App::accountDialog() {
 void App::startLocksJob(LocksJob what, const std::vector<std::string>& args) {
     std::vector<std::string> command = {managerExe()};
     command.insert(command.end(), args.begin(), args.end());
-    if (!m_job.start(tr("Locks"), command)) return;
+    if (!m_job.start(quietJob(tr("Locks"), command))) return;
     m_locksJob = what;
 }
 
@@ -234,7 +232,7 @@ void App::locksDialog() {
 void App::startShare(bool back) {
     std::vector<std::string> command = {managerExe(), back ? "--back-to-main" : "--share", m_shareFolder};
     if (!back && m_shareTitle[0]) command.insert(command.end(), {"--title", m_shareTitle});
-    if (!m_job.start(back ? tr("Back to main") : tr("Share for review"), command)) return;
+    if (!startJob(jobSpec(back ? tr("Back to main") : tr("Share for review"), command))) return;
     m_jobShare = true;
     m_shareBack = back;
     m_shareStage = ShareStage::Running;
@@ -301,7 +299,7 @@ void App::shareDialog() {
 void App::startHistoryJob(HistoryJob what, const std::vector<std::string>& args) {
     std::vector<std::string> command = {managerExe()};
     command.insert(command.end(), args.begin(), args.end());
-    if (!m_job.start(tr("History"), command)) return;
+    if (!m_job.start(quietJob(tr("History"), command))) return;
     m_historyJob = what;
 }
 
@@ -472,6 +470,13 @@ void App::loginWaitDialog() {
         if (actionButton(kIconSync, tr("Open GitHub"), true)) SDL_OpenURL("https://github.com/login/device");
     }
     ImGui::TextDisabled("%s", tr("This window closes when you are signed in."));
+    ImGui::BeginDisabled(!m_job.canStop());
+    if (actionButton(kIconCancel, tr("Cancel")) || mkkit::cancelPressed()) {
+        m_loginRetrySync.clear();
+        m_loginRetryGet = false;
+        m_job.stop();
+    }
+    ImGui::EndDisabled();
     ImGui::EndPopup();
 }
 
@@ -508,11 +513,12 @@ void App::loginDialog() {
     ImGui::EndPopup();
 }
 
-void App::startGetGame() {
-    const std::string address = trimmedCopy(m_getAddress);
-    if (!m_job.start(tr("Get Game"), {managerExe(), "--get", address, "--path", m_getLocation})) return;
+void App::startGetGame(const std::string& address, const std::string& location) {
+    const std::string label = trf("Get %s", repoFolderName(address).c_str());
+    if (!startJob(jobSpec(label, {managerExe(), "--get", address, "--path", location}, mkkit::StopMode::Ask, jobKey({"get", address, location})))) return;
+    std::snprintf(m_getAddress, sizeof(m_getAddress), "%s", address.c_str()); // what a sign-in runs again
+    std::snprintf(m_getLocation, sizeof(m_getLocation), "%s", location.c_str());
     m_jobGet = true;
-    m_jobOutput.clear();
     setStatus(trf("Getting %s...", repoFolderName(address).c_str()), false);
 }
 
@@ -545,16 +551,18 @@ void App::getGameDialog() {
 
     const std::string folder = repoFolderName(trimmedCopy(m_getAddress));
     const std::string target = folder.empty() || !m_getLocation[0] ? std::string() : pathJoin(m_getLocation, folder);
-    const bool exists = !target.empty() && mkcontract::pathExists(target);
+    const bool goesOn = !target.empty() && unfinishedGet(target) == trimmedCopy(m_getAddress); // stopped or cut off earlier (Get.h)
+    const bool exists = !target.empty() && !goesOn && mkcontract::pathExists(target);
     ImGui::AlignTextToFramePadding();
     if (exists) ImGui::TextColored(theme::warning(), "%s", trf("%s already exists. Choose another name or location.", target.c_str()).c_str());
+    else if (goesOn) ImGui::TextDisabled("%s", trf("%s isn't finished: goes on where it stopped", target.c_str()).c_str());
     else if (!target.empty()) ImGui::TextDisabled("%s", trf("Creates %s", target.c_str()).c_str());
     else ImGui::NewLine();
     ImGui::Spacing();
     bool close = false;
     ImGui::BeginDisabled(m_job.running() || target.empty() || exists);
-    if (actionButton(kIconDownload, tr("Get Game"), true)) {
-        startGetGame();
+    if (actionButton(kIconDownload, goesOn ? tr("Resume") : tr("Get Game"), true)) {
+        startGetGame(trimmedCopy(m_getAddress), m_getLocation);
         close = true;
     }
     ImGui::EndDisabled();
@@ -564,10 +572,13 @@ void App::getGameDialog() {
     ImGui::EndPopup();
 }
 
+static mkkit::JobSpec syncJob(const std::string& folder, std::vector<std::string> args) {
+    return jobSpec(trf("Sync %s", folderName(folder).c_str()), std::move(args), mkkit::StopMode::Ask, jobKey({"sync", folder}));
+}
+
 void App::startSync(const Project& project) {
-    if (!m_job.start(tr("Sync"), {managerExe(), "--sync", project.directory})) return;
+    if (!startJob(syncJob(project.directory, {managerExe(), "--sync", project.directory}))) return;
     m_jobSync = project.directory;
-    m_jobOutput.clear();
     setStatus(trf("Syncing %s...", project.name.c_str()), false);
 }
 
@@ -576,9 +587,8 @@ void App::continueSync(bool cancel) {
     std::vector<std::string> args = {managerExe(), cancel ? "--sync-abort" : "--sync", m_syncFolder};
     if (!cancel)
         for (size_t i = 0; i < m_syncFiles.size(); ++i) args.insert(args.end(), {m_syncChoice[i] == 0 ? "--mine" : "--received", m_syncFiles[i]});
-    if (!m_job.start(tr("Sync"), args)) return;
+    if (!startJob(syncJob(m_syncFolder, args))) return;
     m_jobSync = m_syncFolder;
-    m_jobOutput.clear();
     setStatus(trf("Syncing %s...", folderName(m_syncFolder).c_str()), false);
 }
 
@@ -589,6 +599,10 @@ void App::finishSync() {
     const std::string name = folderName(folder);
     m_jobOutput.clear();
     switch (result.state) {
+    case SyncState::Stopped:
+        setStatus(trf("%s: stopped. Your changes are saved on this PC.", m_job.label().c_str()), false);
+        m_resumeKey = m_job.key();
+        break;
     case SyncState::Done:
         setStatus(trf("Synced %s: %d received, %d sent", name.c_str(), result.received, result.sent), false);
         break;
@@ -605,6 +619,7 @@ void App::finishSync() {
         break;
     case SyncState::Offline:
         setStatus(tr("No connection: your changes are saved on this PC and the last build still works."), true);
+        m_resumeKey = m_job.key();
         m_jobOutput = m_job.output();
         break;
     case SyncState::LoginNeeded:
@@ -614,6 +629,7 @@ void App::finishSync() {
         break;
     case SyncState::PushFailed:
         setStatus(trf("Received and built, but uploading failed: %s", result.detail.c_str()), true);
+        m_resumeKey = m_job.key();
         m_jobOutput = m_job.output();
         break;
     default:

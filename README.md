@@ -5,9 +5,10 @@ Hub app for the [MealKit](https://github.com/MealKit-Engine/MealKit) tool family
 > **Beta (v0.x).** MealKit is under active development: APIs and file formats may change between versions, and projects are moved forward with the upgrade tool. Feedback and bug reports are welcome.
 
 - **Editor languages** (Settings > General): installs, updates and removes editor language packs from the release index into `<user folder>/languages`.
-- **Projects**: recent and favorite projects (the same list the editor keeps), search, create a new project, import a folder, open it in its engine's editor, upgrade it when the engine is newer, show the folder. New Project lists the registry's source modules to add (`new_project.ps1 -Modules`; `--modules a,b` on the command line). A project's modules are managed afterwards in the editor's [Modules] window.
+- **Projects**: recent and favorite projects (the same list the editor keeps), search, create a new project, import a folder (or drag it into the window), open it in its engine's editor, upgrade it when the engine is newer, show the folder. New Project lists the registry's source modules to add (`new_project.ps1 -Modules`; `--modules a,b` on the command line). A project's modules are managed afterwards in the editor's [Modules] window.
 - **Mods**: a project's menu has [Mods...] for the mods of the game itself (`<game data>/<project name>/mods`, `src/AppMods.cpp`; `--mods-dialog <folder>` for screen checks). Not the same as a project's source modules.
-- **Settings > Engines**: the engines your projects point to, plus folders you add. Builds an engine's editor when it is missing. Installs engines from the release index (`scripts/install.ps1`: download, SHA-256 check, extract) without building them.
+- **Jobs**: installs, [Get Game...], [Sync] and editor builds run in the background, one after another. The strip at the bottom shows how far they are (bytes, when something is downloaded), [Stop], and [Resume] or [Try Again] afterwards. [Jobs] in the header keeps the last 20 with what they printed.
+- **Settings > Engines**: the engines your projects point to, plus folders you add. [Remove from List] takes one off that no listed project uses; its folder stays. Builds an engine's editor when it is missing. Installs engines from the release index (`scripts/install.ps1`: download, SHA-256 check, extract) without building them.
 - **Tools**: every MealKit tool of the release index (MkAudio, MkUI, MkRender, ...) and every installed one in one list, each with one button: install (matched to an installed engine), update, or open with the project picked above the cards. Update All, uninstall, and Open with Tool on the selected project (installs first when needed). MealKit-MCP (manifest `kind mcp`) has no window: its button copies the command that adds it to Claude Code for that project.
 
 The Manager does not link the engine. It talks to it only through files and command lines, so one Manager works with every engine version:
@@ -16,6 +17,8 @@ The Manager does not link the engine. It talks to it only through files and comm
 |---|---|
 | recent and favorite projects (shared with the editor) | `%LOCALAPPDATA%\MealKit\recent_projects.txt`, `favorite_projects.txt` |
 | engines added in the Manager | `%LOCALAPPDATA%\MealKit\engines.txt` |
+| the last finished jobs, for [Jobs] and `--jobs` | `%LOCALAPPDATA%\MealKit\manager_jobs.txt` |
+| the size of text and buttons in percent (Settings > General, this window only) | `%LOCALAPPDATA%\MealKit\manager_settings.txt` (`uiScale`) |
 | language (`ko`, `en`) and extra tool folders | `%LOCALAPPDATA%\MealKit\editor_settings.txt` (`language`, `toolPath` lines) |
 | a project's engine | `mealkit.project`: `engine <folder>`, `engineVersion <version>` |
 | an engine | `VERSION`, `build\Editor\bin\MkEditor.exe`, `tools\new_project.ps1`, `tools\upgrade_project.ps1` |
@@ -34,7 +37,7 @@ build.bat install    :: also install to %LOCALAPPDATA%\MealKit\manager
 
 Linux (Ubuntu): a C++20 compiler, CMake 3.25+, Ninja and PowerShell 7 (`pwsh`); from the MealKit workspace, `.claude/scripts/mk-build.ps1 -Repo MkManager` builds into `build/linux`. It reads the release index's `linux-x64` entries (`platform` field; an entry without one is `windows-x64`). `pwsh -File scripts/package.ps1` writes `mealkit-manager-<version>-linux-x64.zip`; run from the unzipped folder, the Manager installs itself into `~/.local/share/MealKit/manager` with an application menu entry (`install.ps1 self`; update and `--uninstall` work like on Windows).
 
-Linux packaging: `packaging/aur/mealkit-manager-bin` holds the AUR PKGBUILD for the Linux release zip.
+Linux packaging: `packaging/aur/mealkit-manager-bin` holds the AUR PKGBUILD for the Linux release zip. After a release `pwsh -File scripts/update_aur.ps1` brings it to the version in the release index (`-Check` only compares).
 
 Other platforms: `cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux` (`build/<os>`: `linux`, `macos`).
 
@@ -47,7 +50,10 @@ MkManager [--engine <folder>] --new <Name> --path <folder> [--template arena|emp
 MkManager --open <project folder>                  open a project in its engine's editor
 MkManager (from an unzipped package, SETUP beside it)   install into %LOCALAPPDATA%\MealKit\manager with Start menu + desktop shortcuts, start it
 MkManager --releases                               engines in the release index (the published one, or MEALKIT_RELEASE_INDEX: url or path)
-MkManager --get <git address> [--path <location>]  clone a game, add it to the list and install the engine version it needs
+MkManager --get <git address> [--path <location>]  clone a game, add it to the list and install the engine version it needs; the same again goes on with a get that was stopped
+MkManager --import <project folder>                add a project to the list
+MkManager --remove-engine <engine folder>          take an engine off the list; its folder stays (refused while a listed project uses it)
+MkManager --jobs [<number>]                        the window's last finished jobs, newest first; with a number also that one's output
 MkManager --sync <project folder> [--mine <file>]... [--received <file>]...   commit my changes, receive, build the game code, push (the project menu's [Sync]); after "conflicts" run again with a choice per file
 MkManager --sync-abort <project folder>            give up an open merge
 MkManager --install-tool <name>                    install or update a tool from the index into %LOCALAPPDATA%\MealKit\tools\<name> (refused while it or the editor runs)
@@ -56,13 +62,25 @@ MkManager --uninstall [--yes]                      remove the installed Manager,
 MkManager --frames N --capture shot.png            draw N frames, save the last one, quit
 ```
 
+### Stopping and going on
+
+`--get`, `--sync`, `--install-engine` and `--install-tool` stop on Ctrl+C at the next safe point, as [Stop] does in the window. Doing the same again goes on:
+
+- **Installs** keep the part that was downloaded (`.downloads` beside the installed engines or tools) and ask the server for the rest. The SHA-256 of the whole file is checked as always, and nothing installed is touched before that.
+- **`--get`** works in steps that stay (`src/Get.h`): newest version, files, big files (Git LFS, one by one), then the history. Only the step it was stopped in begins again. Until it is finished the folder has `.git/mealkit-get`.
+- **`--sync`** (exit code 7, `SYNC stopped`) has my changes committed. If it was already building what it received, this PC goes back to the version that works, and the next sync goes on with the same merge and the choices made in it.
+
+`install.ps1 setup` (compiler, git through winget) can't be stopped from here: Windows shows its own window for it, with a cancel button.
+
+`--drop <folder>` (as if dragged into the window), `--jobs-dialog` and `--ui-scale <percent>` are for screen checks.
+
 Every action is in one command table: Ctrl+P opens the command palette, F1 lists the shortcuts (click one to change it; kept in `shortcuts.txt` in the app's folder), and `--command <name>` / `--palette <text>` drive them from the command line.
 
 ## Working on it
 
 - It doesn't link the engine: it talks to the engine, the editor and the tools only through files and command lines, and calls the engine's own scripts (`tools\new_project.ps1`, `upgrade_project.ps1`, `build.bat`) as they are. A feature those scripts lack is built in the engine first.
 - The user folder, tool manifests, module list lines and the live protocol version come from [MealKit-Contract](https://github.com/MealKit-Engine/MealKit-Contract) (`third_party/mkcontract`); change them there and copy a tag in with its `tools/vendor.ps1`.
-- Data is in `src/Catalog.*` (no window, under test), running other programs in `src/Job.*`, the screen in `src/App.*`. SDL and Dear ImGui stay at the same versions as MkAudio.
+- Data is in `src/Catalog.*` (no window, under test), running other programs in `src/Job.*` (background jobs: MkKit's `mkkit/Jobs.h`; the window's side of them `src/AppJobs.cpp`), the screen in `src/App.*`. SDL and Dear ImGui stay at the same versions as MkAudio.
 - Contributing: see the [MealKit contributing guide](https://github.com/MealKit-Engine/.github/blob/main/CONTRIBUTING.md).
 
 ## Third-party

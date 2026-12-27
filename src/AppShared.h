@@ -24,6 +24,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <initializer_list>
 
 #include <mkcontract/User.h>
 
@@ -89,6 +90,27 @@ inline void writeSetting(const std::string& key, const std::string& value) {
     writeList(file, lines);
 }
 
+// A job for App::startJob. The key is what restartJob reads: jobKey({"tool", "MkAudio"})
+inline std::string jobKey(std::initializer_list<std::string> words) {
+    std::string key;
+    for (const std::string& w : words) key += (key.empty() ? "" : "\t") + w;
+    return key;
+}
+inline mkkit::JobSpec jobSpec(std::string label, std::vector<std::string> args, mkkit::StopMode stop = mkkit::StopMode::None, std::string key = {}) {
+    mkkit::JobSpec spec;
+    spec.label = std::move(label);
+    spec.args = std::move(args);
+    spec.stop = stop;
+    spec.key = std::move(key);
+    return spec;
+}
+// The app's own errands: no strip, and not in the list of finished jobs
+inline mkkit::JobSpec quietJob(std::string label, std::vector<std::string> args) {
+    mkkit::JobSpec spec = jobSpec(std::move(label), std::move(args));
+    spec.quiet = true;
+    return spec;
+}
+
 inline std::string defaultProjectLocation() {
     const std::string saved = readSetting("newProjectPath");
     if (!saved.empty()) return saved;
@@ -127,5 +149,7 @@ inline std::pair<std::mutex*, std::string*> g_pickTarget;
 
 } // namespace detail
 using namespace detail;
+
+std::string modifiedText(long long when); // "3 hours ago" for the last week, the date after that (AppProjects.cpp)
 
 } // namespace mkmanager
