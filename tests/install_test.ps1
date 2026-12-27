@@ -110,7 +110,8 @@ try {
     Check ($r.Code -ne 0 -and $r.Output -match "Stopped") "it stopped: $($r.Output)"
     Check ($r.Output -match "MKJOB progress \d+ $size -1 Downloading") "progress in bytes"
     Check ($r.Output -notmatch "MKJOB commit") "no commit when stopped"
-    $have = (Get-ChildItem $downloads -Filter "*.part").Length
+    $part = (Get-ChildItem $downloads -Filter "*.part").FullName
+    $have = (Get-Item $part).Length
     Check ($have -gt 0 -and $have -lt $size) "a part stays ($have of $size)"
     Check (-not (Test-Path (Join-Path $tools "MkTest"))) "nothing installed"
     Remove-Item $stop
