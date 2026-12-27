@@ -37,8 +37,9 @@ $listener = New-Object Net.HttpListener
 $listener.Prefixes.Add("http://localhost:$port/")
 $listener.Start()
 $log = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList))
+$sent = [Hashtable]::Synchronized(@{ Bytes = 0 }) # of the current answer
 $server = [PowerShell]::Create().AddScript({
-    param($listener, $www, $log)
+    param($listener, $www, $log, $sent)
     while ($listener.IsListening) {
         try { $context = $listener.GetContext() } catch { break }
         try {
@@ -57,12 +58,13 @@ $server = [PowerShell]::Create().AddScript({
             for ($at = $from; $at -lt $bytes.Length; $at += 100000) {
                 $context.Response.OutputStream.Write($bytes, $at, [Math]::Min(100000, $bytes.Length - $at))
                 $context.Response.OutputStream.Flush()
+                $sent.Bytes = $at - $from + 100000
                 if ($parts[0] -eq "slow") { Start-Sleep -Milliseconds 50 }
             }
             $context.Response.Close()
         } catch { try { $context.Response.Abort() } catch {} } # the other side went away
     }
-}).AddArgument($listener).AddArgument($www).AddArgument($log)
+}).AddArgument($listener).AddArgument($www).AddArgument($log).AddArgument($sent)
 $running = $server.BeginInvoke()
 
 $platform = if ($PSVersionTable.PSVersion.Major -ge 6 -and $IsLinux) { "linux-x64" } else { "windows-x64" }
@@ -100,20 +102,16 @@ try {
     $stop = Join-Path $root "stop"
     $index = New-Index "$base/slow/good.zip" "good.zip"
     $run = Start-Install $index $tools $stop
-    $part = ""
-    for ($i = 0; $i -lt 300; $i++) {
-        $found = Get-ChildItem $downloads -Filter "*.part" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($found -and $found.Length -gt 500000) { $part = $found.FullName; break }
-        Start-Sleep -Milliseconds 50
-    }
-    Check ($part -ne "") "the download began"
+    # Asked of the server: Windows shows the size of a file that is being written only once it is closed
+    for ($i = 0; $i -lt 300 -and $sent.Bytes -lt 800000; $i++) { Start-Sleep -Milliseconds 50 }
+    Check ($sent.Bytes -ge 800000) "the download began"
     [IO.File]::WriteAllText($stop, "stop")
     $r = Wait-Install $run
     Check ($r.Code -ne 0 -and $r.Output -match "Stopped") "it stopped: $($r.Output)"
     Check ($r.Output -match "MKJOB progress \d+ $size -1 Downloading") "progress in bytes"
     Check ($r.Output -notmatch "MKJOB commit") "no commit when stopped"
-    $have = (Get-Item $part).Length
-    Check ($have -gt 500000 -and $have -lt $size) "a part stays ($have of $size)"
+    $have = (Get-ChildItem $downloads -Filter "*.part").Length
+    Check ($have -gt 0 -and $have -lt $size) "a part stays ($have of $size)"
     Check (-not (Test-Path (Join-Path $tools "MkTest"))) "nothing installed"
     Remove-Item $stop
 
