@@ -11,7 +11,7 @@ bool lessNoCase(const std::string& a, const std::string& b) {
 } // namespace
 
 // "3 hours ago" for the last week, the date after that
-static std::string modifiedText(long long when) {
+std::string modifiedText(long long when) {
     if (when <= 0) return {};
     const long long now = static_cast<long long>(std::time(nullptr));
     const long long ago = std::max(0LL, now - when);
@@ -201,7 +201,7 @@ void App::projectList(bool busy) {
             ImGui::SetCursorScreenPos(ImVec2(right, rowPos.y + (rowHeight - button) * 0.5f));
             if (iconButton(kIconTools, tr("Open with Tool"))) ImGui::OpenPopup("##openwith");
             if (ImGui::BeginPopup("##openwith")) {
-                openWithItems(p, busy);
+                openWithItems(p);
                 ImGui::EndPopup();
             }
         }
@@ -232,11 +232,20 @@ void App::projectList(bool busy) {
             action = RowAction::Upgrade;
             actionTip = tr("Made with an older engine: brings it to this one.");
         }
+        const bool installs = actionGlyph && action == RowAction::InstallEngine; // waits its turn behind another job
+        if (installs) {
+            const Release* release = Catalog::releaseFor(p, m_releases);
+            if (const JobState job = jobState(jobKey({"engine", release->version})); job != JobState::None) {
+                actionGlyph = nullptr;
+                state = jobStateText(job);
+                stateColor = theme::gray(11);
+            }
+        }
         if (actionGlyph) {
             const float w = actionWidth(actionGlyph, actionLabel);
             right -= w + 8.0f * dpi;
             ImGui::SetCursorScreenPos(ImVec2(right, rowPos.y + (rowHeight - button) * 0.5f));
-            ImGui::BeginDisabled(busy);
+            ImGui::BeginDisabled(busy && !installs);
             if (actionButton(actionGlyph, actionLabel, false, actionTip)) {
                 m_selected = p.directory;
                 requestRow(p.directory, action);
@@ -345,6 +354,56 @@ void App::projectList(bool busy) {
     ImGui::EndChild();
 }
 
+bool App::importProject(const std::string& folder) {
+    Project p;
+    if (!readProject(folder, p)) {
+        setStatus(trf("%s has no mealkit.project", folder.c_str()), true);
+        return false;
+    }
+    m_catalog.addRecent(p.directory);
+    m_selected = p.directory;
+    setStatus(trf("Imported %s", p.name.c_str()), false);
+    return true;
+}
+
+// Folders dragged into the window (or their mealkit.project files): the same as [Import...]
+void App::takeDrops() {
+    if (m_drops.empty()) return;
+    int imported = 0;
+    std::string wrong;
+    for (const std::string& path : std::exchange(m_drops, {})) {
+        if (importProject(droppedProject(path))) ++imported;
+        else wrong = path;
+    }
+    if (imported > 0) m_page = Page::Projects;
+    if (imported > 1) setStatus(trf("Imported %d projects", imported), false);
+    if (!wrong.empty()) setStatus(trf("%s has no mealkit.project", wrong.c_str()), true); // over the others' success: this one needs a look
+    reload();
+}
+
+void App::buildEditor(const std::string& engine) {
+    // No console, so it runs in the system code page (matches ninja's /showIncludes prefix)
+#ifdef _WIN32
+    std::vector<std::string> args = {"cmd.exe", "/d", "/c", pathJoin(engine, "build.bat"), "Editor"};
+#else
+    std::vector<std::string> args = powershellArgs(pathJoin(engine, "build.ps1"), {"Editor"});
+#endif
+    startJob(jobSpec(tr("Editor build"), std::move(args), mkkit::StopMode::Kill, jobKey({"build", engine}))); // what is compiled stays, the next build goes on
+}
+
+// Off the list; projects bring back the engine they name, so one in use stays
+void App::engineMenu(const Engine& e, const std::vector<std::string>& users) {
+    if (ImGui::MenuItem(iconLabel(kIconFolderOpen, tr("Show Folder")).c_str())) SDL_OpenURL(("file:///" + e.directory).c_str());
+    if (ImGui::MenuItem(iconLabel(kIconCopy, tr("Copy Path")).c_str())) SDL_SetClipboardText(e.directory.c_str());
+    ImGui::Separator();
+    ImGui::BeginDisabled(!users.empty());
+    if (ImGui::MenuItem(iconLabel(kIconRemove, tr("Remove from List")).c_str())) m_pendingEngineRemove = e.directory;
+    ImGui::EndDisabled();
+    if (users.empty()) return ImGui::SetItemTooltip("%s", tr("The engine's folder stays where it is."));
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", trf("Projects in your list use it: %s", users.size() == 1 ? users[0].c_str() : (users[0] + ", ...").c_str()).c_str());
+}
+
 void App::enginesTab() {
     pageTitle(tr("Engines"));
     ImGui::SameLine(ImGui::GetContentRegionMax().x - actionWidth(kIconFolder, tr("Add Engine Folder...")));
@@ -354,12 +413,14 @@ void App::enginesTab() {
     toolchainBanner(); // only when something is missing; the compiler is in the row tooltip
     ImGui::Dummy(ImVec2(0, 4.0f));
     // Version + folder (two lines, like the project rows), how many projects use it, and [Build Editor] only while the editor isn't built
-    if (ImGui::BeginTable("##engines", 3, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+    if (ImGui::BeginTable("##engines", 4, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn(tr("Engine"), ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn(tr("Used by"), ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize(tr("Used by")).x * 2.2f);
         ImGui::TableSetupColumn("##build", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Update to 0.00.000").x * 1.8f);
+        ImGui::TableSetupColumn("##more", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
         ImGui::TableHeadersRow();
         for (const Engine& e : m_catalog.engines()) {
+            const std::vector<std::string> users = m_catalog.projectsUsing(e);
             ImGui::PushID(e.directory.c_str());
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -370,8 +431,7 @@ void App::enginesTab() {
                 ImGui::SetItemTooltip("%s\n%s", e.directory.c_str(), trf("C++ compiler: %s", m_toolchain.visualStudio.c_str()).c_str());
             else ImGui::SetItemTooltip("%s", e.directory.c_str());
             if (ImGui::BeginPopupContextItem("##menu")) {
-                if (ImGui::MenuItem(iconLabel(kIconFolderOpen, tr("Show Folder")).c_str())) SDL_OpenURL(("file:///" + e.directory).c_str());
-                if (ImGui::MenuItem(iconLabel(kIconCopy, tr("Copy Path")).c_str())) SDL_SetClipboardText(e.directory.c_str());
+                engineMenu(e, users);
                 ImGui::EndPopup();
             }
             ImGui::SetCursorPos(cell);
@@ -383,9 +443,6 @@ void App::enginesTab() {
             ImGui::TextDisabled("%s", e.directory.c_str());
             ImGui::EndGroup();
             ImGui::TableNextColumn();
-            std::vector<std::string> users;
-            for (const Project& p : m_catalog.projects())
-                if (p.valid && m_catalog.engineFor(p) == &e) users.push_back(p.name);
             if (users.empty()) ImGui::TextDisabled("-");
             else {
                 ImGui::TextUnformatted(trf("%d project(s)", static_cast<int>(users.size())).c_str());
@@ -396,24 +453,31 @@ void App::enginesTab() {
             ImGui::TableNextColumn();
             if (e.editorExe.empty()) {
                 ImGui::BeginDisabled(m_job.running());
-                if (actionButton(kIconBuild, tr("Build Editor"), false, tr("Projects open in the editor once it is built.")))
-                    // No console, so it runs in the system code page (matches ninja's /showIncludes prefix)
-                    #ifdef _WIN32
-                    m_job.start(tr("Editor build"), {"cmd.exe", "/d", "/c", pathJoin(e.directory, "build.bat"), "Editor"});
-#else
-                    m_job.start(tr("Editor build"), powershellArgs(pathJoin(e.directory, "build" ".ps1"), {"Editor"}));
-#endif
+                if (actionButton(kIconBuild, tr("Build Editor"), false, tr("Projects open in the editor once it is built."))) buildEditor(e.directory);
                 ImGui::EndDisabled();
             } else if (const Release* newer = newerEngineRelease(e.version, m_releases)) {
                 // A newer patch of this MINOR is in the release index: installs next to this one (the editor comes with the package)
-                ImGui::BeginDisabled(m_job.running());
+                ImGui::BeginDisabled(jobState(jobKey({"engine", newer->version})) != JobState::None);
                 if (actionButton(kIconSync, trf("Update to %s", newer->version.c_str()), true, tr("Installs the new engine and its editor next to this one.")))
                     requestEngineInstall(*newer);
                 ImGui::EndDisabled();
             }
+            ImGui::TableNextColumn();
+            if (iconButton(kIconMore, tr("More"))) ImGui::OpenPopup("##more");
+            if (ImGui::BeginPopup("##more")) {
+                engineMenu(e, users);
+                ImGui::EndPopup();
+            }
             ImGui::PopID();
         }
         ImGui::EndTable();
+    }
+    if (!m_pendingEngineRemove.empty()) {
+        const std::string folder = std::exchange(m_pendingEngineRemove, {});
+        m_catalog.removeEngine(folder);
+        if (sameDirectory(m_extraEngine, folder)) m_extraEngine.clear(); // the editor that opened the Manager had named it
+        setStatus(trf("Removed %s from the list (the folder is kept)", folder.c_str()), false);
+        reload();
     }
 
     // Engines to install from the release index (only the newest patch of each MINOR is listed: engine docs/DECISIONS.md "How the Manager installs")
@@ -448,12 +512,10 @@ void App::enginesTab() {
             ImGui::TableNextColumn();
             ImGui::Text("%.0f MB", static_cast<double>(r.size) / (1024.0 * 1024.0));
             ImGui::TableNextColumn();
+            const JobState state = jobState(jobKey({"engine", r.version}));
             if (m_catalog.hasEngineVersion(r.version)) ImGui::TextUnformatted(tr("installed"));
-            else {
-                ImGui::BeginDisabled(m_job.running());
-                if (iconButton(kIconDownload, tr("Install"), true)) requestEngineInstall(r);
-                ImGui::EndDisabled();
-            }
+            else if (state != JobState::None) ImGui::TextDisabled("%s", state == JobState::Waiting ? tr("Waiting") : tr("Installing..."));
+            else if (iconButton(kIconDownload, tr("Install"), true)) requestEngineInstall(r);
             ImGui::PopID();
         }
         ImGui::EndTable();

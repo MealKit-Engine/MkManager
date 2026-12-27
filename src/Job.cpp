@@ -1,13 +1,20 @@
 #include "Job.h"
 
+#include "GitProgress.h"
+
 #include <SDL3/SDL.h>
+
+#include <atomic>
+#include <cstdio>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <io.h>
 #include <windows.h>
 #else
 #include <signal.h>
+#include <unistd.h>
 #endif
 
 namespace mkmanager {
@@ -22,65 +29,68 @@ std::vector<const char*> argv(const std::vector<std::string>& args) {
 
 } // namespace
 
-double Job::seconds() const { return static_cast<double>(SDL_GetTicks() - m_startTicks) / 1000.0; }
-
-Job::~Job() {
-    if (m_thread.joinable()) m_thread.join();
-}
-
-bool Job::start(const std::string& label, std::vector<std::string> args) {
-    if (m_running.load()) return false;
-    if (m_thread.joinable()) m_thread.join();
-    m_label = label;
-    m_startTicks = SDL_GetTicks();
-    m_output.clear();
-    m_exitCode = 0;
-    m_finished = false;
-    m_running = true;
-    m_thread = std::thread([this, args = std::move(args)] {
-        m_exitCode = runProcess(args, m_output);
-        m_finished = true;
-        m_running = false;
-        SDL_Event wake{};
-        wake.type = SDL_EVENT_USER; // an idle window redraws and sees the result without a mouse move
-        SDL_PushEvent(&wake);
-    });
-    return true;
-}
-
 int runProcess(const std::vector<std::string>& args, std::string& output) {
-    output.clear();
-    const std::vector<const char*> list = argv(args);
-    SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, const_cast<char**>(list.data()));
-    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
-#ifdef _WIN32
-    // Without a console window. Windows only: elsewhere SDL can't read a background process's exit code
-    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
-#endif
-    SDL_Process* process = SDL_CreateProcessWithProperties(props);
-    SDL_DestroyProperties(props);
-    if (!process) {
-        output = std::string("Cannot start ") + args[0] + ": " + SDL_GetError();
-        return -1;
-    }
-    size_t size = 0;
-    int code = 0;
-    if (char* text = static_cast<char*>(SDL_ReadProcess(process, &size, nullptr))) {
-        output.assign(text, size);
-        SDL_free(text);
-    }
-    SDL_WaitProcess(process, true, &code); // after the read: for a background process SDL gives 0 to the wait that sees the end, and the real code to the next one
-    SDL_DestroyProcess(process);
-    return code;
+    mkkit::RunResult result = mkkit::runProgram(args);
+    output = std::move(result.output);
+    return result.exitCode;
 }
 
-bool Job::takeFinished() {
-    if (!m_finished.load() || m_running.load()) return false;
-    m_finished = false;
-    if (m_thread.joinable()) m_thread.join();
-    return true;
+namespace {
+
+std::atomic<bool> g_interrupted{false};
+bool g_lineOpen = false; // a progress line on the terminal waits to be overwritten
+
+bool onTerminal() {
+#ifdef _WIN32
+    static const bool terminal = _isatty(_fileno(stdout)) != 0;
+#else
+    static const bool terminal = isatty(fileno(stdout)) != 0;
+#endif
+    return terminal;
+}
+
+void showProgress(const mkkit::JobProgress& p) {
+    mkkit::reportProgress(p); // nothing unless this process is a job itself
+    if (mkkit::insideJob() || !onTerminal()) return;
+    std::printf("\r\033[K%s %s", p.what.c_str(), mkkit::progressText(p).c_str());
+    std::fflush(stdout);
+    g_lineOpen = true;
+}
+
+} // namespace
+
+bool stopWanted() { return g_interrupted.load() || mkkit::jobStopRequested(); }
+
+void showStep(const char* what) {
+    mkkit::JobProgress p;
+    p.what = what;
+    showProgress(p);
+}
+
+void watchInterrupt() {
+#ifdef _WIN32
+    SetConsoleCtrlHandler([](DWORD event) -> BOOL { return event == CTRL_C_EVENT && !g_interrupted.exchange(true); }, TRUE);
+#else
+    struct sigaction action {};
+    action.sa_handler = [](int) { g_interrupted = true; };
+    action.sa_flags = static_cast<int>(SA_RESETHAND);
+    sigaction(SIGINT, &action, nullptr);
+    sigaction(SIGTERM, &action, nullptr);
+#endif
+}
+
+int runLong(const std::vector<std::string>& args, std::string& output, mkkit::StopMode stop) {
+    mkkit::RunOptions options;
+    options.stop = stop;
+    options.stopRequested = stopWanted;
+    options.progress = showProgress;
+    options.readProgress = readGitProgress;
+    options.environment = {{"GIT_LFS_FORCE_PROGRESS", "1"}}; // git-lfs shows progress only on a terminal
+    mkkit::RunResult result = mkkit::runProgram(args, options);
+    if (g_lineOpen) std::printf("\r\033[K");
+    g_lineOpen = false;
+    output = std::move(result.output);
+    return result.exitCode;
 }
 
 bool launchDetached(const std::vector<std::string>& args, std::string& error) {

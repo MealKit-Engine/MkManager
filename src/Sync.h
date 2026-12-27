@@ -22,6 +22,7 @@ enum class SyncState {
     BuildFailed, // the received code doesn't build (or its engine can't be installed); back to my last commit, nothing was pushed
     Offline,     // the repository couldn't be reached; my changes are committed here and the last build stays usable
     LoginNeeded, // the repository asked for a login (a private repository, or no permission to push): sign in to GitHub, then sync again
+    Stopped,     // asked to stop: my changes are committed here, received code that wasn't built yet waits for the next sync
     PushFailed,  // received and built, but the push didn't go through (permissions, network); the next sync pushes it
     Failed,      // anything else (not a git folder, a merge that can't be undone by choosing files ...): detail says what
 };
@@ -37,6 +38,9 @@ struct SyncResult {
 };
 
 struct SyncHooks {
+    // The steps that go over the network (fetch, LFS files, push): ended when a stop is asked for. Blank: the same Runner as the others
+    Runner runLong;
+    std::function<bool()> stopped; // a stop was asked for; looked at after each long step, so what git does to the folder is never cut off
     // Makes sure this exact engine version is installed (blank hook: nothing to do). false with a reason in log when it can't be
     std::function<bool(const std::string& version, std::string& log)> ensureEngine;
     // Builds the game code of the project at its current commit with that engine; false with the compiler output in log when it fails
@@ -59,7 +63,8 @@ private:
     bool prepare(SyncResult& error);
     bool mergeOpen();      // MERGE_HEAD exists: an earlier run stopped on conflicts (or the window was closed on them)
     void adoptOpenMerge(); // m_premerge = HEAD (still the commit before the merge) and the count of commits coming in
-    int git(const std::vector<std::string>& args, std::string& output);
+    int git(const std::vector<std::string>& args, std::string& output, bool isLong = false);
+    bool stopped() const { return m_hooks.stopped && m_hooks.stopped(); }
     std::string gitLine(const std::vector<std::string>& args); // first line of the output, blank on failure
     std::vector<std::string> unmerged();
     SyncResult finish(int attempt);
@@ -75,12 +80,12 @@ private:
 };
 
 // What a sync prints for a caller in another process (MkManager --sync, the screen's Sync): a first line
-//   SYNC <done|conflicts|build-failed|offline|push-failed|failed> received=<n> sent=<n>
+//   SYNC <done|conflicts|build-failed|offline|login-needed|push-failed|stopped|failed> received=<n> sent=<n>
 // then CONFLICT <file> lines and a DETAIL <reason> line, then the log
 std::string formatSyncResult(const SyncResult& result);
 bool needsLogin(const std::string& gitOutput); // git's own words for "who are you": the sync and get commands report LoginNeeded for them
 SyncResult parseSyncResult(const std::string& output); // the state, counts, conflicts and detail; log = the whole output. state Failed when the output has no SYNC line
-int syncExitCode(SyncState state); // 0 done, 2 conflicts, 3 build failed, 4 offline, 5 push failed, 1 failed
+int syncExitCode(SyncState state); // 0 done, 2 conflicts, 3 build failed, 4 offline, 5 push failed, 6 login needed, 7 stopped, 1 failed
 
 // Whether git runs on this PC (the Runner can start it)
 bool gitAvailable(const Runner& run);

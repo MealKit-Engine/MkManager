@@ -86,6 +86,9 @@ public:
         m_syncChoice.assign(files.size(), 0);
         m_openSyncDialog = true;
     }
+    void showJobs() { m_openJobs = true; }           // --jobs-dialog
+    void dropPath(const std::string& path) { m_drops.push_back(path); } // a folder or file dragged into the window (takeDrops)
+    float uiScale() const { return static_cast<float>(m_uiScale) / 100.0f; }
     void showMods(const std::string& project) { m_askMods = project; } // --mods-dialog <project folder>: the Mods dialog (screen check)
     void showEngineInstall(const std::string& version) { m_askEngine = version; } // --ask-engine <version>: the install dialog (screen check)
 
@@ -148,17 +151,14 @@ private:
     void cardFrame(ImVec2 pos, ImVec2 size, SDL_Texture* icon, const std::string& name, const std::string& state, const ImVec4& stateColor, bool ready, const std::string& summary);
     std::vector<ToolRowView> toolRows() const;
     bool toolUpdatable(const ToolRowView& row) const;
-    void installTool(const std::string& name);
+    void installTool(const std::string& name, const std::string& after = {});
     void launchTool(const Tool& tool, const std::string& project);
     std::string toolProject() const;
     void writeAvailableToolsFile();
     bool canOpenWith() const;                          // a tool is installed or can be
-    void openWithItems(const Project& p, bool busy);   // the row's tools button
-    void openWithMenu(const Project& p, bool busy);    // the same under "Open with Tool" in the project menu
+    void openWithItems(const Project& p);              // the row's tools button
+    void openWithMenu(const Project& p);               // the same under "Open with Tool" in the project menu
     void toolProjectPicker(const Project* project);    // the Tools page: which project [Open] uses
-    std::vector<std::string> m_toolQueue; // tools waiting to install ([Update All])
-    bool m_jobChangesLanguage = false;    // the running job installs or removes an editor language pack
-    std::string m_jobInstallsTool;        // the running job installs this tool
     std::string m_openAfterInstall, m_openAfterInstallProject;
     std::string m_confirmUninstall;
     // Renaming in place (docs/UX_REVIEW.md 3.2): click the selected row's name or F2, Enter asks, then the engine's tools\rename_project.ps1
@@ -180,6 +180,8 @@ private:
     void projectTile(const Project& p, float size);
     void reload();
     void finishJob();
+    void installLanguage(const std::string& code);
+    void updateManager();
     void languagePacks(); // [Settings] > General: editor language packs to install, update and remove
     void drawWindow();
     void projectsTab();
@@ -188,7 +190,14 @@ private:
     void newProjectPopup();
     void statusBar();
     void openProject(const Project& project);
-    void installEngine(const Release& release);
+    void installEngine(const std::string& version, const std::vector<std::string>& tools = {});
+    void buildEditor(const std::string& engine);
+    void engineMenu(const Engine& e, const std::vector<std::string>& users);
+    std::string m_pendingEngineRemove; // picked while the table is drawn
+    std::vector<std::string> m_drops;
+    void takeDrops();
+    bool importProject(const std::string& folder);
+    int m_uiScale = 100; // percent (manager_settings.txt "uiScale")
     // Engine install asks which tools for that engine come along (docs/UX_REVIEW.md 3.6); straight to installEngine when none fit
     void requestEngineInstall(const Release& release);
     void engineInstallPopup();
@@ -204,7 +213,21 @@ private:
 
     Catalog m_catalog;
     std::string m_extraEngine;
-    Job m_job;
+    // Background jobs (AppJobs.cpp): one at a time, installs queue up behind it
+    mkkit::Jobs m_job;
+    bool startJob(mkkit::JobSpec spec); // false while another one runs
+    void queueJob(mkkit::JobSpec spec);
+    enum class JobState { None, Waiting, Running };
+    JobState jobState(const std::string& key) const; // of the job whose key starts with these words
+    std::string jobStateText(JobState state) const;
+    bool canRestart(const std::string& key) const;
+    void restartJob(const std::string& key);
+    std::string m_resumeKey;    // the strip offers to go on with this job
+    bool m_openJobs = false;
+    int m_jobSelected = 0;
+    bool m_jobFailed = false;   // a job failed since [Jobs] was last open
+    bool m_settingsShown = false;
+    void jobsDialog();
     std::string m_jobAdd; // project folder to add to the recent list if the job succeeds
     std::string m_status;
     bool m_statusError = false;
@@ -220,12 +243,10 @@ private:
     std::string m_releasesError;
     bool m_releasesFetched = false;
     bool m_jobListsReleases = false;
-    bool m_jobInstallsEngine = false;
     Release m_managerRelease; // the index's Manager entry (update check)
     std::vector<LanguageRelease> m_languageReleases;   // the index's editor language packs ([Settings] > General)
     std::vector<InstalledLanguage> m_installedLanguages; // <user folder>/languages, read at start and after each change
     std::vector<ToolRelease> m_toolReleases; // the index's tools ([Tools] tab)
-    bool m_jobUpdatesManager = false;
 
     // C++ compiler and DXC on this PC (install.ps1 check, once at start and on [Check Again])
     Toolchain m_toolchain;
@@ -331,7 +352,7 @@ private:
     void startLogin();
     void startSetup(const char* what); // "git" or "compiler": install.ps1 setup
 
-    void startGetGame();
+    void startGetGame(const std::string& address, const std::string& location);
     std::map<std::string, bool> m_gitFolders; // project folder -> has .git (read once per reload: the row's Sync button)
     bool isGitProject(const std::string& directory);
     void startSync(const Project& project);

@@ -111,21 +111,16 @@ bool App::toolUpdatable(const ToolRowView& row) const {
     return row.installed && row.release && row.matches && versionLess(row.installed->version, row.release->version);
 }
 
-// Installs one tool from the release index, or queues it behind the running job (one job at a time)
-void App::installTool(const std::string& name) {
-    if (m_job.running()) {
-        if (std::find(m_toolQueue.begin(), m_toolQueue.end(), name) == m_toolQueue.end()) m_toolQueue.push_back(name);
-        return;
-    }
+// Installs one tool from the release index, behind the running job if there is one. after: key of the engine install it comes with
+void App::installTool(const std::string& name, const std::string& after) {
     std::string version;
     for (const ToolRowView& row : toolRows())
         if (row.name == name && row.release) version = row.release->version;
-    if (m_job.start(trf("Install %s %s", name.c_str(), version.c_str()),
-                    powershellArgs(installerScript(), {"tool", "-Index", releaseIndex(), "-Name", name, "-Root", toolsRoot()}))) {
-        m_jobInstallsTool = name;
-        m_status.clear();
-        m_jobOutput.clear();
-    }
+    mkkit::JobSpec job = jobSpec(trf("Install %s %s", name.c_str(), version.c_str()),
+                                 powershellArgs(installerScript(), {"tool", "-Index", releaseIndex(), "-Name", name, "-Root", toolsRoot()}), mkkit::StopMode::Ask,
+                                 jobKey({"tool", name}));
+    job.after = after;
+    queueJob(std::move(job));
 }
 
 void App::launchTool(const Tool& tool, const std::string& project) {
@@ -148,7 +143,6 @@ std::string App::toolProject() const {
 void App::toolsTab() {
     std::vector<ToolRowView> rows = toolRows();
     rows.insert(rows.begin(), ToolRowView{.name = kEditor.name, .suite = &kEditor, .editor = true});
-    const bool busy = m_job.running();
     const float dpi = ImGui::GetStyle().FontScaleDpi;
     const std::string project = toolProject();
     const Project* projectInfo = nullptr;
@@ -170,12 +164,10 @@ void App::toolsTab() {
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(theme::accent(), "%s", count.c_str());
         ImGui::SameLine();
-        ImGui::BeginDisabled(busy);
         if (actionButton(kIconSync, tr("Update All"))) {
             for (const ToolRowView& row : rows)
                 if (toolUpdatable(row)) installTool(row.name);
         }
-        ImGui::EndDisabled();
     }
     toolProjectPicker(projectInfo);
     ImGui::Dummy(ImVec2(0, 4.0f * dpi));
@@ -254,11 +246,8 @@ void App::toolsTab() {
         ImGui::Spacing();
         bool close = false;
         if (actionButton(kIconRemove, tr("Uninstall"), true)) {
-            if (m_job.start(trf("Uninstall %s", m_confirmUninstall.c_str()),
-                            powershellArgs(installerScript(), {"removetool", "-Name", m_confirmUninstall, "-Root", toolsRoot()}))) {
-                m_status.clear();
-                m_jobOutput.clear();
-            }
+            startJob(jobSpec(trf("Uninstall %s", m_confirmUninstall.c_str()),
+                             powershellArgs(installerScript(), {"removetool", "-Name", m_confirmUninstall, "-Root", toolsRoot()})));
             close = true;
         }
         ImGui::SameLine();
@@ -320,7 +309,7 @@ void App::editorCard(ImVec2 pos, ImVec2 size, const Project* project) {
     const char* glyph = ready ? kIconLaunch : release ? kIconDownload : kIconSettings;
     right -= actionWidth(glyph, label);
     ImGui::SetCursorScreenPos(ImVec2(right, bottomY));
-    ImGui::BeginDisabled(release && !ready && m_job.running());
+    ImGui::BeginDisabled(release && !ready && jobState(jobKey({"engine", release->version})) != JobState::None);
     const std::string tip = ready && project ? trf("Opens with %s", project->name.c_str()) : std::string();
     if (actionButton(glyph, label, !ready && release, tip.empty() ? nullptr : tip.c_str())) {
         if (ready && project) {
@@ -437,6 +426,12 @@ void App::toolCard(const ToolRowView& row, ImVec2 pos, ImVec2 size, const std::s
         state = tr("Not installed - not in the release index");
     }
 
+    if (const JobState job = jobState(jobKey({"tool", row.name})); job != JobState::None) { // being installed, or next in line
+        kind = Kind::None;
+        state = jobStateText(job);
+        stateColor = theme::accent();
+    }
+
     const std::string summary = row.suite ? std::string(tr(row.suite->summary))
                                 : row.installed && !row.installed->summary.empty() ? row.installed->summary
                                 : row.release ? row.release->summary
@@ -484,7 +479,6 @@ void App::toolCard(const ToolRowView& row, ImVec2 pos, ImVec2 size, const std::s
         const float w = actionWidth(glyph, label);
         right -= w;
         ImGui::SetCursorScreenPos(ImVec2(right, bottomY));
-        ImGui::BeginDisabled(busy && kind != Kind::Open && kind != Kind::Command && kind != Kind::Settings && kind != Kind::Source);
         const std::string openTip = kind == Kind::Source ? std::string(tr("Opens the tool's source repository (how to build it is in its README)"))
                                     : kind == Kind::Open && projectInfo ? trf("Opens with %s", projectInfo->name.c_str())
                                     : kind == Kind::Command ? std::string(tr("Copies the command that adds it to Claude Code for the project above. Run it in a terminal"))
@@ -502,7 +496,6 @@ void App::toolCard(const ToolRowView& row, ImVec2 pos, ImVec2 size, const std::s
             else if (kind == Kind::InstallEngine) requestEngineInstall(*engineRelease);
             else if (kind == Kind::Settings) m_openSettings = true;
         }
-        ImGui::EndDisabled();
     }
 
     // Bottom left: the file types it opens, as small tags (clipped before the buttons)
@@ -545,28 +538,26 @@ bool App::canOpenWith() const {
 }
 
 // Open with a tool. Tools that aren't installed yet are installed first, then opened
-void App::openWithItems(const Project& p, bool busy) {
+void App::openWithItems(const Project& p) {
     for (const ToolRowView& row : toolRows()) {
         if (!row.window) continue;
         if (row.installed && row.installed->protocol == kLiveProtocol) {
             if (ImGui::MenuItem(row.name.c_str())) launchTool(*row.installed, p.directory);
         } else if (!row.installed && row.release && row.matches) {
-            ImGui::BeginDisabled(busy);
             if (ImGui::MenuItem(trf("Install %s, then open", row.name.c_str()).c_str())) {
                 m_openAfterInstall = row.name;
                 m_openAfterInstallProject = p.directory;
                 installTool(row.name);
             }
-            ImGui::EndDisabled();
         }
     }
 }
 
-void App::openWithMenu(const Project& p, bool busy) {
+void App::openWithMenu(const Project& p) {
     if (!canOpenWith()) return; // the suite's tools are always in the rows, installed or not
     ImGui::BeginDisabled(!p.valid);
     if (ImGui::BeginMenu(tr("Open with Tool"))) {
-        openWithItems(p, busy);
+        openWithItems(p);
         ImGui::EndMenu();
     }
     ImGui::EndDisabled();

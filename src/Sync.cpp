@@ -36,6 +36,10 @@ bool mentions(const std::string& text, std::initializer_list<const char*> words)
     return false;
 }
 
+// A merge that was stopped before its code was built. The PC went back to the version before it; the next sync takes it up again,
+// with the choices made for its conflicts
+constexpr const char* kStoppedMerge = "refs/mealkit/stopped-merge";
+
 } // namespace
 
 bool needsLogin(const std::string& output) {
@@ -51,12 +55,12 @@ bool gitAvailable(const Runner& run) {
 
 Sync::Sync(std::string directory, Runner run, SyncHooks hooks) : m_directory(std::move(directory)), m_run(std::move(run)), m_hooks(std::move(hooks)) {}
 
-int Sync::git(const std::vector<std::string>& args, std::string& output) {
+int Sync::git(const std::vector<std::string>& args, std::string& output, bool isLong) {
     std::vector<std::string> command = {"git", "-C", m_directory};
     command.insert(command.end(), m_identity.begin(), m_identity.end());
     command.insert(command.end(), args.begin(), args.end());
     output.clear();
-    const int code = m_run(command, output);
+    const int code = isLong && m_hooks.runLong ? m_hooks.runLong(command, output) : m_run(command, output);
     m_log += "$ git";
     for (const std::string& a : args) m_log += " " + a;
     m_log += "\n" + output;
@@ -161,11 +165,24 @@ SyncResult Sync::start() {
     m_premerge = gitLine({"rev-parse", "HEAD"});
 
     // 2. What others pushed
-    if (git({"fetch", "origin"}, output) != 0) return fail(needsLogin(output) ? SyncState::LoginNeeded : SyncState::Offline, trimmed(output));
+    if (stopped()) return fail(SyncState::Stopped, {});
+    if (git({"-c", "fetch.unpackLimit=1", "fetch", "--progress", "origin"}, output, true) != 0) {
+        if (stopped()) return fail(SyncState::Stopped, {});
+        return fail(needsLogin(output) ? SyncState::LoginNeeded : SyncState::Offline, trimmed(output));
+    }
     const std::string remote = "origin/" + m_branch;
     if (git({"rev-parse", "--verify", "-q", remote}, output) == 0) {
         m_received = std::atoi(gitLine({"rev-list", "--count", "HEAD.." + remote}).c_str());
-        if (m_received > 0 && git({"merge", "--no-edit", remote}, output) != 0) {
+        // The big files first, where they show their progress and can be stopped; the merge then finds them here (what is missing it fetches itself)
+        if (m_received > 0 && repoUsesLfs(m_directory)) git({"lfs", "fetch", "origin", remote}, output, true);
+        if (stopped()) return fail(SyncState::Stopped, {});
+        const std::string earlier = gitLine({"rev-parse", "-q", "--verify", kStoppedMerge});
+        if (!earlier.empty()) {
+            if (m_received > 0) git({"merge", "--ff-only", earlier}, output); // refused when I committed something since: then it is merged anew
+            git({"update-ref", "-d", kStoppedMerge}, output);
+        }
+        const int left = std::atoi(gitLine({"rev-list", "--count", "HEAD.." + remote}).c_str());
+        if (left > 0 && git({"merge", "--no-edit", remote}, output) != 0) {
             const std::vector<std::string> files = unmerged();
             if (!files.empty()) return conflictResult(files);
             const std::string reason = trimmed(output);
@@ -223,18 +240,31 @@ SyncResult Sync::finish(int attempt) {
         return fail(SyncState::BuildFailed, why);
     };
 
+    // Stopped before the received code was built: back to the version that works, the merge is kept for the next sync
+    const auto stopHere = [&](const std::string& details) {
+        m_log += details;
+        if (m_received > 0) {
+            git({"update-ref", kStoppedMerge, "HEAD"}, output);
+            git({"reset", "--hard", m_premerge}, output);
+        }
+        return fail(SyncState::Stopped, {});
+    };
+
     // 3. The engine the game asks for (exactly that version)
     Project project;
     if (readProject(m_directory, project) && !project.engineVersion.empty() && m_hooks.ensureEngine) {
         std::string log;
         const bool ok = m_hooks.ensureEngine(project.engineVersion, log);
+        if (stopped()) return stopHere(log);
         if (!ok) return goBack("engine " + project.engineVersion + " can't be installed", log);
         m_log += log;
     }
     // 4. The game code
     if (m_hooks.build) {
         std::string log;
-        if (!m_hooks.build(log)) return goBack("the game code doesn't build", log);
+        const bool built = m_hooks.build(log);
+        if (!built && stopped()) return stopHere(log);
+        if (!built) return goBack("the game code doesn't build", log);
         m_log += log;
     }
     // 5. Out. Someone may have pushed while this ran: one more round
@@ -242,10 +272,12 @@ SyncResult Sync::finish(int attempt) {
     const bool remoteHas = git({"rev-parse", "--verify", "-q", remote}, output) == 0;
     const int sent = remoteHas ? std::atoi(gitLine({"rev-list", "--count", remote + "..HEAD"}).c_str()) : 1;
     if (sent > 0) {
-        if (git({"push", "-u", "origin", "HEAD"}, output) != 0) {
+        if (stopped()) return fail(SyncState::Stopped, {}); // built: the next sync only sends
+        if (git({"push", "--progress", "-u", "origin", "HEAD"}, output, true) != 0) {
+            if (stopped()) return fail(SyncState::Stopped, {});
             const std::string reason = trimmed(output);
             if (attempt < 2 && mentions(reason, {"rejected", "fetch first", "non-fast-forward"})) {
-                if (git({"fetch", "origin"}, output) != 0) return fail(SyncState::Offline, trimmed(output));
+                if (git({"-c", "fetch.unpackLimit=1", "fetch", "--progress", "origin"}, output, true) != 0) return fail(stopped() ? SyncState::Stopped : SyncState::Offline, trimmed(output));
                 const int more = std::atoi(gitLine({"rev-list", "--count", "HEAD.." + remote}).c_str());
                 if (more > 0) {
                     m_received += more;
@@ -286,6 +318,7 @@ const char* stateName(SyncState state) {
     case SyncState::Offline: return "offline";
     case SyncState::LoginNeeded: return "login-needed";
     case SyncState::PushFailed: return "push-failed";
+    case SyncState::Stopped: return "stopped";
     default: return "failed";
     }
 }
@@ -299,6 +332,7 @@ int syncExitCode(SyncState state) {
     case SyncState::Offline: return 4;
     case SyncState::PushFailed: return 5;
     case SyncState::LoginNeeded: return 6;
+    case SyncState::Stopped: return 7;
     default: return 1;
     }
 }
@@ -321,7 +355,7 @@ SyncResult parseSyncResult(const std::string& output) {
             std::istringstream in(line.substr(5));
             std::string state, received, sent;
             in >> state >> received >> sent;
-            for (SyncState s : {SyncState::Done, SyncState::Conflicts, SyncState::BuildFailed, SyncState::Offline, SyncState::PushFailed, SyncState::LoginNeeded})
+            for (SyncState s : {SyncState::Done, SyncState::Conflicts, SyncState::BuildFailed, SyncState::Offline, SyncState::PushFailed, SyncState::LoginNeeded, SyncState::Stopped})
                 if (state == stateName(s)) r.state = s;
             if (received.rfind("received=", 0) == 0) r.received = std::atoi(received.c_str() + 9);
             if (sent.rfind("sent=", 0) == 0) r.sent = std::atoi(sent.c_str() + 5);

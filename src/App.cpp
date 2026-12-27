@@ -1,5 +1,7 @@
 // Manager window: commands, frame, header, project rename/move, Projects page.
 #include "AppShared.h"
+
+#include <mkkit/AppFrame.h>
 #include "DesktopEntries.h"
 #include "ImageFile.h"
 #include "ManagerLogo.h"
@@ -18,6 +20,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Sign in to GitHub"), .enabled = idle, .run = [this] { m_openLogin = true; }, .section = trn("File")},
         {.name = trn("Get Game..."), .enabled = idle, .run = [this] { m_openGet = true; }, .section = trn("File")},
         {.name = trn("Import..."), .chord = kOpen, .enabled = idle, .run = [this] { pickFolder(0); }, .section = trn("File")},
+        {.name = trn("Jobs"), .run = [this] { m_openJobs = true; }, .section = trn("View")},
         {.name = trn("Settings"), .chord = kSettings, .run = [this] { m_openSettings = true; }, .section = trn("File")},
         {.name = trn("Open in Editor"), .chord = ImGuiKey_Enter, .chord2 = ImGuiKey_KeypadEnter, .enabled = onSelected,
          .run = [this, selected] { if (const Project* p = selected()) requestRow(p->directory, RowAction::Open); }, .section = trn("Edit"),
@@ -73,6 +76,13 @@ void App::init(const std::string& extraEngine, const std::string& userDir) {
     if (!extraEngine.empty() && readEngine(extraEngine, probe)) m_catalog.addEngine(extraEngine);
     reload();
     setLanguage(m_catalog.language());
+    if (const int percent = std::atoi(readSetting("uiScale").c_str()); percent > 0) m_uiScale = static_cast<int>(mkkit::clampUiScale(static_cast<float>(percent) / 100.0f) * 100.0f + 0.5f);
+    m_job.keepHistory(jobsFile());
+    m_job.wake = [] {
+        SDL_Event wake{};
+        wake.type = SDL_EVENT_USER; // an idle window redraws and sees the result without a mouse move
+        SDL_PushEvent(&wake);
+    };
     const std::string location = defaultProjectLocation();
     std::snprintf(m_newLocation, sizeof(m_newLocation), "%s", location.c_str());
     std::snprintf(m_buildCache, sizeof(m_buildCache), "%s", buildCache().c_str());
@@ -96,6 +106,7 @@ void App::frame() {
     mkkit::followLanguage();
     takePickedFolder();
     takePickedIcon();
+    takeDrops();
     if (m_job.takeFinished()) {
         if (m_jobChecksToolchain) {
             m_jobChecksToolchain = false;
@@ -112,25 +123,21 @@ void App::frame() {
             finishJob();
         }
     }
-    if (!m_job.running() && !m_toolQueue.empty()) { // [Update All]: the next tool once the last one finished
-        const std::string next = m_toolQueue.front();
-        m_toolQueue.erase(m_toolQueue.begin());
-        installTool(next);
-    }
+    m_job.startNext(); // installs that waited for it
     if (!m_toolchainRequested && !m_job.running()) {
         m_toolchainRequested = true;
-        if (m_job.start(tr("Toolchain check"), powershellArgs(installerScript(), {"check"}))) m_jobChecksToolchain = true;
+        if (m_job.start(quietJob(tr("Toolchain check"), powershellArgs(installerScript(), {"check"})))) m_jobChecksToolchain = true;
     }
     // The signed-in account's picture (a public file, cached in the user folder): fetched once per account
     if (!m_job.running() && m_toolchain.checked && !m_toolchain.githubAccount.empty() && m_avatarFor != m_toolchain.githubAccount) {
         m_avatarFor = m_toolchain.githubAccount;
         if (!mkcontract::pathExists(avatarFile()) &&
-            m_job.start(tr("GitHub picture"), powershellArgs(installerScript(), {"avatar", "-Name", m_avatarFor, "-Out", avatarFile()}))) m_jobAvatar = true;
+            m_job.start(quietJob(tr("GitHub picture"), powershellArgs(installerScript(), {"avatar", "-Name", m_avatarFor, "-Out", avatarFile()})))) m_jobAvatar = true;
     }
     // Release list at start too: the [Projects] tab offers the engine a project is missing
     if (!m_releasesFetched && !m_job.running() && !releaseIndex().empty()) {
         m_releasesFetched = true;
-        if (m_job.start(tr("Engine list"), powershellArgs(installerScript(), {"list", "-Index", releaseIndex()}))) m_jobListsReleases = true;
+        if (m_job.start(quietJob(tr("Engine list"), powershellArgs(installerScript(), {"list", "-Index", releaseIndex()})))) m_jobListsReleases = true;
     }
     if (!m_askEngine.empty() && m_releasesFetched && !m_jobListsReleases) {
         for (const Release& r : m_releases)
@@ -186,6 +193,7 @@ void App::toolchainBanner() {
 }
 
 void App::finishJob() {
+    if (!m_job.quiet() && m_job.exitCode() != 0 && !m_job.stopped()) m_jobFailed = true; // a dot on [Jobs]: the next job in line hides the strip's message
     if (m_jobAvatar) { // silent: the circle shows the picture once the file is there (or the first letter if the download failed)
         m_jobAvatar = false;
         m_avatarLoaded.clear();
@@ -225,6 +233,7 @@ void App::finishJob() {
     }
     if (m_jobLogin) { // signed in: run again what asked for it
         m_jobLogin = false;
+        if (m_job.stopped()) return setStatus(tr("Sign-in cancelled."), false);
         if (m_job.exitCode() != 0) {
             setStatus(trf("Sign-in failed: %s", m_job.output().c_str()), true);
             m_loginRetrySync.clear();
@@ -241,7 +250,7 @@ void App::finishJob() {
                     break;
                 }
         } else if (std::exchange(m_loginRetryGet, false)) {
-            startGetGame();
+            startGetGame(m_getAddress, m_getLocation);
         }
         return;
     }
@@ -265,9 +274,13 @@ void App::finishJob() {
         reload();
         return;
     }
-    const bool ok = m_job.exitCode() == 0;
-    setStatus(ok ? trf("%s: done", m_job.label().c_str()) : trf("%s: failed (exit code %d)", m_job.label().c_str(), m_job.exitCode()), !ok);
-    m_jobOutput = ok ? std::string() : m_job.output();
+    const bool ok = m_job.exitCode() == 0, stopped = m_job.stopped();
+    if (stopped) setStatus(trf("%s: stopped", m_job.label().c_str()), false);
+    else setStatus(ok ? trf("%s: done", m_job.label().c_str()) : trf("%s: failed (exit code %d)", m_job.label().c_str(), m_job.exitCode()), !ok);
+    m_jobOutput = ok || stopped ? std::string() : m_job.output();
+    if (!ok && canRestart(m_job.key())) m_resumeKey = m_job.key();
+    const std::string key = m_job.key();
+    const std::string what = key.substr(0, key.find('\t'));
     if (ok && !m_jobAdd.empty()) {
         m_catalog.addRecent(m_jobAdd);
         m_selected = normalizeDirectory(m_jobAdd);
@@ -282,22 +295,19 @@ void App::finishJob() {
         m_jobMoveFrom.clear();
         m_jobMoveTo.clear();
     }
-    if (m_jobUpdatesManager) { // new files are in place: start the new Manager and quit this one
-        m_jobUpdatesManager = false;
+    if (what == "update") { // new files are in place: start the new Manager and quit this one
         std::string error;
         if (ok && launchDetached({mkcontract::joinPath(mkcontract::joinPath(userDirectory(), "manager"), std::string("MkManager") + kExeSuffix)}, error))
             quitRequested = true;
         else if (ok)
             setStatus(trf("Updated, but the new Manager didn't start: %s", error.c_str()), true);
     }
-    if (m_jobChangesLanguage) {
-        m_jobChangesLanguage = false;
+    if (what == "language" || what == "removelanguage") {
         m_installedLanguages = installedLanguages();
         if (ok) setStatus(tr("Language packs changed. The editor shows them the next time it starts."), false);
     }
-    if (!m_jobInstallsTool.empty()) {
-        const std::string tool = m_jobInstallsTool;
-        m_jobInstallsTool.clear();
+    if (what == "tool") {
+        const std::string tool = key.substr(what.size() + 1);
         if (tool == m_openAfterInstall) {
             const std::string project = m_openAfterInstallProject;
             m_openAfterInstall.clear();
@@ -308,11 +318,9 @@ void App::finishJob() {
             }
         }
     }
-    if (m_jobInstallsEngine) {
-        m_jobInstallsEngine = false;
+    if (what == "engine") {
         const std::string folder = installedFolder(m_job.output());
         if (ok && !folder.empty()) m_catalog.addEngine(folder);
-        if (!ok) m_toolQueue.clear(); // tools picked with the engine wait for it: nothing to match without it
     }
     reload();
 }
@@ -387,14 +395,15 @@ void App::setStatus(const std::string& text, bool error) {
     m_status = text;
     m_statusError = error;
     m_statusTime = ImGui::GetTime();
+    m_resumeKey.clear();
 }
 
 // The status strip shows only while a job the user started runs (the start-up toolchain check and release list stay silent),
-// for a few seconds after a success, and until closed after a failure
+// for a few seconds after a success, and until closed after a failure or a stop
 bool App::statusVisible() const {
-    if (m_job.running()) return !m_jobChecksToolchain && !m_jobListsReleases && !m_jobAvatar && m_locksJob == LocksJob::None && m_historyJob == HistoryJob::None;
+    if (m_job.running()) return !m_job.quiet() || !m_job.waiting().empty();
     if (m_status.empty()) return false;
-    return m_statusError || ImGui::GetTime() - m_statusTime < 4.0;
+    return m_statusError || !m_resumeKey.empty() || ImGui::GetTime() - m_statusTime < 4.0;
 }
 
 bool App::managerUpdateAvailable() const {
@@ -435,8 +444,10 @@ void App::drawWindow() {
     ImGui::EndChild();
     if (strip) {
         ImGui::SetCursorPos(ImVec2(12.0f * dpi, ImGui::GetCursorPosY() + 2.0f * dpi));
-        statusBar();
+        if (m_settingsShown) ImGui::Dummy(ImVec2(0, 0)); // Settings shows it itself
+        else statusBar();
     }
+    jobsDialog();
     newProjectPopup();
     syncDialog();
     getGameDialog();
@@ -551,6 +562,19 @@ void App::header() {
             draw->AddCircleFilled(ImVec2(box.x + button - 5.0f * dpi, box.y + 5.0f * dpi), 3.0f * dpi, ImGui::GetColorU32(theme::warning()));
         }
         ImGui::SetItemTooltip("%s", signedIn ? trf("GitHub: %s", m_toolchain.githubAccount.c_str()).c_str() : tr("GitHub: not signed in"));
+    }
+
+    // Jobs, left of the profile: the last finished ones with their output; a dot after a failure nobody looked at
+    {
+        const ImVec2 box(origin.x + width - inset - button * 3.0f - 8.0f * dpi, origin.y + 3.0f * dpi);
+        ImGui::SetCursorScreenPos(box);
+        if (ImGui::InvisibleButton("##jobsbutton", ImVec2(button, button))) m_openJobs = true;
+        if (ImGui::IsItemHovered()) draw->AddRectFilled(box, ImVec2(box.x + button, box.y + button), ImGui::GetColorU32(theme::gray(3)), theme::kFieldRounding);
+        ImGui::SetItemTooltip("%s", tr("Jobs"));
+        const char* glyph = iconFont ? kIconOutput : "=";
+        const ImVec2 g = ImGui::CalcTextSize(glyph);
+        draw->AddText(ImVec2(box.x + (button - g.x) * 0.5f, box.y + (button - g.y) * 0.5f), ImGui::GetColorU32(theme::gray(11)), glyph);
+        if (m_jobFailed) draw->AddCircleFilled(ImVec2(box.x + button - 5.0f * dpi, box.y + 5.0f * dpi), 3.0f * dpi, ImGui::GetColorU32(theme::danger()));
     }
 
     // Settings: the tooltip is only its shortcut; a dot while a newer Manager waits (Settings > General has [Update and Restart])
@@ -748,7 +772,7 @@ void App::projectMenu(const Project& p, bool busy) {
     if (isGitProject(p.directory) && ImGui::MenuItem(tr("Back to main"))) requestRow(p.directory, RowAction::BackToMain);
     if (repoUsesLfs(p.directory) && ImGui::MenuItem(tr("Locks..."))) requestRow(p.directory, RowAction::Locks);
     ImGui::EndDisabled();
-    openWithMenu(p, busy);
+    openWithMenu(p);
     ImGui::Separator();
     ImGui::BeginDisabled(!p.valid);
     if (ImGui::MenuItem(tr("Show Folder"))) SDL_OpenURL(("file:///" + p.directory).c_str());
@@ -791,7 +815,7 @@ void App::projectsTab() {
 
     // Nothing in the list yet: say what to do instead of showing an empty table
     if (projects.empty()) {
-        mkkit::emptyState(tr("Make a new game, or import a folder that has mealkit.project."), [&] {
+        mkkit::emptyState(tr("Make a new game, or drag a folder that has mealkit.project in here."), [&] {
             ImGui::BeginDisabled(busy);
             if (actionButton(kIconAdd, tr("New Project"), true)) m_openNew = true;
             ImGui::SameLine();
@@ -843,7 +867,7 @@ void App::projectsTab() {
     ImGui::BeginDisabled(busy);
     if (actionButton(kIconDownload, tr("Get Game..."), false, tr("Receive a game from its git address, with the engine it needs."))) m_openGet = true;
     ImGui::SameLine();
-    if (actionButton(kIconFolder, tr("Import..."), false, tr("Add a folder that has mealkit.project to the list."))) pickFolder(0);
+    if (actionButton(kIconFolder, tr("Import..."), false, tr("Add a folder that has mealkit.project to the list. Dragging it into the window does the same."))) pickFolder(0);
     ImGui::SameLine();
     if (actionButton(kIconAdd, tr("New Project"), true, m_shell.commands.shortcutOf("New Project").c_str())) m_openNew = true;
     ImGui::EndDisabled();
