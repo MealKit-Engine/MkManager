@@ -9,6 +9,7 @@
 #include <iterator>
 #include <map>
 #include <sstream>
+#include <string_view>
 
 namespace mkmanager {
 namespace {
@@ -151,6 +152,41 @@ std::vector<InstalledLanguage> installedLanguages(const std::string& root) {
 }
 
 std::string toolsRoot() { return joinPath(userDirectory(), "tools"); }
+
+std::string terminalCommand(const std::vector<std::string>& args) {
+    std::string out;
+    for (const std::string& a : args) {
+        const bool plain = !a.empty() && std::all_of(a.begin(), a.end(), [](unsigned char c) {
+            return std::isalnum(c) || c >= 0x80 || std::string_view("_-./:=+,@%").find(static_cast<char>(c)) != std::string_view::npos
+#ifdef _WIN32
+                   || c == '\\'
+#endif
+                ;
+        });
+        if (!out.empty()) out += ' ';
+        if (plain) {
+            out += a;
+            continue;
+        }
+#ifdef _WIN32
+        out += '"' + a + '"'; // a path can't have a quote in it
+#else
+        out += '\'';
+        for (char c : a) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+        out += '\'';
+#endif
+    }
+    return out;
+}
+
+std::string mcpSetupCommand(const Tool& tool, const std::string& project) {
+    std::string server; // "MealKit-MCP" is the server "mealkit"
+    for (char c : tool.name) server += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (server.size() > 4 && server.compare(server.size() - 4, 4, "-mcp") == 0) server.resize(server.size() - 4);
+    std::vector<std::string> args = {"claude", "mcp", "add", server, "--"};
+    for (std::string& a : mkcontract::toolCommand(tool, project)) args.push_back(std::move(a));
+    return terminalCommand(args);
+}
 
 bool isTempFolder(const std::string& directory) {
     if (directory.empty()) return false;
@@ -392,7 +428,7 @@ void Catalog::load(const std::string& extraEngine) {
     }
 
     // Tools: the same search as the editor's [Tools] menu (unreadable manifests are left out)
-    m_tools = mkcontract::findTools(mkcontract::toolSearchRoots());
+    m_tools = mkcontract::findTools(mkcontract::toolSearchRoots(), nullptr, true); // MCP servers too: they are installed here
     const std::string language = mkcontract::editorSetting("language");
     if (!language.empty()) m_language = language;
 }

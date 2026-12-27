@@ -175,7 +175,7 @@ bool syncLinuxDesktopEntries(const Catalog& catalog, const std::string& selfExeP
 
     // 3. Discovered suite/user tools (MkAudio, MkUI, MkRender, MkQA, MkFx, ...)
     for (const Tool& t : catalog.tools()) {
-        if (t.exe.empty() || !mkcontract::pathExists(t.exe)) continue;
+        if (!t.hasWindow() || t.exe.empty() || !mkcontract::pathExists(t.exe)) continue;
         const std::string exeName = mkcontract::utf8Of(mkcontract::pathOf(t.exe).filename());
         if (exeName.empty()) continue;
         const std::string text = formatDesktopEntry({

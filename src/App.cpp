@@ -55,7 +55,7 @@ void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
                 mkkit::fuzzyScore(p.name, query));
         }
     for (const ToolRowView& row : toolRows()) {
-        if (!row.installed) continue;
+        if (!row.installed || !row.window) continue;
         const std::string name = row.name;
         add(name, tr("Tools"),
             [this, name] {

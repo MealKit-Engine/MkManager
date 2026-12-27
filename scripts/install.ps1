@@ -120,6 +120,7 @@ function Write-Tool-Entry([string]$name, [string]$folder) {
     $manifest = Join-Path $folder "mealkit-tool.txt"
     $exe = $name; $summary = ""
     foreach ($line in [IO.File]::ReadAllLines($manifest)) {
+        if ($line -match '^kind\s+(\S+)' -and $Matches[1] -ne "app") { return } # an MCP server has no window to start
         if ($line -match '^exe\s+(.+)$') { $exe = $Matches[1].Trim() }
         elseif ($line -match '^summary\s+(.+)$') { $summary = $Matches[1].Trim() }
     }
