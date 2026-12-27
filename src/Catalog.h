@@ -140,6 +140,10 @@ bool setModDisabled(const std::string& modsFolder, const std::string& id, bool d
 
 // Where installed tools go: <user folder>\tools\<tool> (where the editor's [Tools] menu and this Manager look)
 std::string toolsRoot();
+// A command line to paste into a terminal: arguments with spaces and the like are quoted (single quotes, on Windows double quotes)
+std::string terminalCommand(const std::vector<std::string>& args);
+// What adds an MCP server (manifest "kind mcp") to Claude Code: "claude mcp add <server name> -- <runtime> <exe> --project <folder>"
+std::string mcpSetupCommand(const Tool& tool, const std::string& project);
 // The folder is inside this PC's temp folder (%TEMP%): throwaway and test projects the project list keeps out of the way
 bool isTempFolder(const std::string& directory);
 // The index's MkManager entry, "manager<TAB>version<TAB>size<TAB>url<TAB>sha256[<TAB>platform]" (version blank if none or for another platform)

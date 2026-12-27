@@ -69,6 +69,7 @@ void testCatalog(const fs::path& root) {
     write(user / "tools" / "audio" / "mealkit-tool.txt", "# MealKit tool manifest\n@format tool 1\nname MealKit Audio\nexe MealKitAudio.exe\nversion 0.2.0\nprotocol 1\nopens .events .wav\n");
     write(root / "devtool" / "mealkit-tool.txt", "@format tool 1\nname Future Tool\nexe future.exe\nprotocol 9\n");
     write(user / "tools" / "broken" / "mealkit-tool.txt", "@format tool 1\nversion 1\n"); // no name/exe → dropped
+    write(user / "tools" / "mcp" / "mealkit-tool.txt", "@format tool 1\nname Test-MCP\nexe server.mjs\nprotocol 1\nkind mcp\nruntime node\n");
     setUserDirectory(user);
 
     Catalog catalog;
@@ -92,11 +93,20 @@ void testCatalog(const fs::path& root) {
         CHECK(catalog.engines()[0].version == "0.5.2");
         CHECK(!catalog.engines()[0].editorExe.empty());
     }
-    CHECK(catalog.tools().size() == 2);
-    if (catalog.tools().size() == 2) {
+    CHECK(catalog.tools().size() == 3);
+    if (catalog.tools().size() == 3) {
         CHECK(catalog.tools()[0].name == "Future Tool" && catalog.tools()[0].protocol == 9);
         CHECK(catalog.tools()[1].name == "MealKit Audio" && catalog.tools()[1].opens == (std::vector<std::string>{".events", ".wav"}));
         CHECK(fs::path(catalog.tools()[1].exe).filename() == "MealKitAudio.exe");
+        CHECK(catalog.tools()[1].hasWindow() && !catalog.tools()[2].hasWindow());
+        const std::string& exe = catalog.tools()[2].exe;
+        CHECK(mkmanager::mcpSetupCommand(catalog.tools()[2], "") == "claude mcp add test -- " + mkmanager::terminalCommand({"node", exe}));
+        CHECK(mkmanager::mcpSetupCommand(catalog.tools()[2], "p").ends_with(" --project p"));
+#ifdef _WIN32
+        CHECK(mkmanager::terminalCommand({"a", "C:\\my game", "C:\\x"}) == "a \"C:\\my game\" C:\\x");
+#else
+        CHECK(mkmanager::terminalCommand({"a", "/my game", "it's", "$x", ""}) == "a '/my game' 'it'\\''s' '$x' ''");
+#endif
     }
 
     // Editing the list: uses the same files as the editor

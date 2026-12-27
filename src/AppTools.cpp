@@ -11,8 +11,9 @@ struct SuiteTool {
     const char* name;
     const char* summary; // English source, Korean in Strings.cpp
     const char* opens;   // the manifest's opens line, shown before the tool is installed
-    const unsigned char* png;
+    const unsigned char* png; // null: the glyph tile
     size_t pngSize;
+    bool window = true; // false: an MCP server (manifest "kind mcp")
 };
 namespace {
 const SuiteTool kEditor = {"MkEditor", "Scenes, game code and play testing: the center of a project", "", kIconMkEditor, sizeof(kIconMkEditor)};
@@ -22,6 +23,7 @@ const SuiteTool kSuiteTools[] = {
     {"MkRender", "Scenes, materials, lighting and terrain", ".scene .gltf .glb", kIconMkRender, sizeof(kIconMkRender)},
     {"MkQA", "Bug reports, crashes and replays in one list; runs scenario tests", ".rec", kIconMkQA, sizeof(kIconMkQA)},
     {"MkFx", "Particle effects, with a preview that runs the game's own particles", ".fx", kIconMkFx, sizeof(kIconMkFx)},
+    {"MealKit-MCP", "Lets AI agents read, run and check your project (needs Node.js 18 or newer)", "", nullptr, 0, false},
 };
 
 // Glyph for a tool's tile, by the words in its name (Fluent UI System Icons)
@@ -29,6 +31,7 @@ const char* toolGlyph(const std::string& name) {
     std::string lower = name;
     for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (lower.find("audio") != std::string::npos) return "\xEE\xAD\x82";  // speaker_2 Volume
+    if (lower.find("mcp") != std::string::npos) return "\xEF\x87\xB9";    // bot
     if (lower.find("ui") != std::string::npos) return "\xEF\x8D\x99";     // desktop TVMonitor
     if (lower.find("render") != std::string::npos) return "\xEF\x8B\xB5"; // color Color
     if (lower.find("qa") != std::string::npos) return "\xEF\x9C\xA4";     // stethoscope Diagnostic
@@ -39,7 +42,8 @@ const char* toolGlyph(const std::string& name) {
 const char* withKeyword(const std::string& keyword, const std::string& name) {
     static const std::pair<const char*, const char*> glyphs[] = {{"audio", "\xEE\xAD\x82"}, {"ui", "\xEF\x8D\x99"}, {"render", "\xEF\x8B\xB5"},
                                                                   {"qa", "\xEF\x9C\xA4"},    {"test", "\xEF\x9C\xA4"}, {"data", "\xEF\x9D\x9D"},
-                                                                  {"map", "\xEF\x93\xB8"},   {"scene", "\xEF\x9E\xAE"}, {"effects", "\xEE\xAC\xB3"}};
+                                                                  {"map", "\xEF\x93\xB8"},   {"scene", "\xEF\x9E\xAE"}, {"effects", "\xEE\xAC\xB3"},
+                                                                  {"ai", "\xEF\x87\xB9"}};
     for (const auto& [k, g] : glyphs)
         if (keyword == k) return g;
     return toolGlyph(name);
@@ -50,7 +54,7 @@ SDL_Texture* App::suiteIcon(const SuiteTool& tool) {
     auto found = m_toolIcons.find(tool.name);
     if (found != m_toolIcons.end()) return found->second;
     SDL_Texture* texture = nullptr;
-    if (renderer)
+    if (renderer && tool.png)
         if (SDL_Surface* surface = SDL_LoadPNG_IO(SDL_IOFromConstMem(tool.png, tool.pngSize), true)) {
             texture = SDL_CreateTextureFromSurface(renderer, surface);
             if (texture) SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
@@ -66,6 +70,7 @@ std::vector<App::ToolRowView> App::toolRows() const {
         rows.push_back({});
         rows.back().name = s.name;
         rows.back().suite = &s;
+        rows.back().window = s.window;
     }
     auto find = [&](const std::string& name) -> ToolRowView& {
         for (ToolRowView& r : rows)
@@ -74,7 +79,11 @@ std::vector<App::ToolRowView> App::toolRows() const {
         rows.back().name = name;
         return rows.back();
     };
-    for (const Tool& t : m_catalog.tools()) find(t.name).installed = &t;
+    for (const Tool& t : m_catalog.tools()) {
+        ToolRowView& row = find(t.name);
+        row.installed = &t;
+        row.window = t.hasWindow();
+    }
     if (!releaseIndex().empty())
         for (const ToolRelease& r : m_toolReleases) {
             ToolRowView& row = find(r.name);
@@ -94,7 +103,7 @@ std::vector<App::ToolRowView> App::toolRows() const {
 void App::writeAvailableToolsFile() {
     std::vector<mkcontract::AvailableTool> list;
     for (const ToolRowView& row : toolRows())
-        if (row.release && row.matches) list.push_back({row.name, row.release->version, row.release->summary, row.release->icon});
+        if (row.release && row.matches && row.window) list.push_back({row.name, row.release->version, row.release->summary, row.release->icon});
     mkcontract::writeAvailableTools(list);
 }
 
@@ -216,7 +225,7 @@ void App::toolsTab() {
         const float gap = 12.0f * dpi;
         const float avail = ImGui::GetContentRegionAvail().x;
         const int columns = std::clamp(static_cast<int>((avail + gap) / (400.0f * dpi + gap)), 1, 3);
-        const ImVec2 cardSize((avail - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns), 160.0f * dpi); // MkEditor and the five tools fit the default window
+        const ImVec2 cardSize((avail - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns), 160.0f * dpi); // MkEditor and the five tools with a window fit the default window
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         int i = 0;
         for (const ToolRowView& row : rows) {
@@ -380,7 +389,7 @@ void App::toolCard(const ToolRowView& row, ImVec2 pos, ImVec2 size, const std::s
         ImGui::SetTooltip("%s", row.installed->folder.c_str());
 
     // What the button does, and the line under the name
-    enum class Kind { None, Open, Install, Update, InstallEngine, Settings, Source } kind = Kind::None;
+    enum class Kind { None, Open, Command, Install, Update, InstallEngine, Settings, Source } kind = Kind::None;
     std::string label, state;
     ImVec4 stateColor = theme::gray(11);
     const Release* engineRelease = nullptr;
@@ -394,13 +403,14 @@ void App::toolCard(const ToolRowView& row, ImVec2 pos, ImVec2 size, const std::s
         state = row.installed->version + "  ->  " + row.release->version;
         stateColor = theme::accent();
     } else if (row.installed) {
-        kind = Kind::Open;
-        label = tr("Open");
+        kind = row.window ? Kind::Open : Kind::Command;
+        label = row.window ? tr("Open") : tr("Copy Command");
         state = row.installed->version.empty() ? std::string(tr("Installed")) : trf("%s installed", row.installed->version.c_str());
         stateColor = theme::good();
     } else if (row.release && row.matches) {
         kind = Kind::Install;
-        label = trf("Install  %.0f MB", static_cast<double>(row.release->size) / (1024.0 * 1024.0));
+        const double size = static_cast<double>(row.release->size);
+        label = size < 1024.0 * 1024.0 ? trf("Install  %.0f KB", std::ceil(size / 1024.0)) : trf("Install  %.0f MB", size / (1024.0 * 1024.0));
         state = trf("%s, not installed", row.release->version.c_str());
     } else if (row.release && row.release->protocol != kLiveProtocol) {
         kind = Kind::Settings;
@@ -432,7 +442,7 @@ void App::toolCard(const ToolRowView& row, ImVec2 pos, ImVec2 size, const std::s
                                 : row.release ? row.release->summary
                                               : std::string();
     SDL_Texture* texture = row.suite ? suiteIcon(*row.suite) : nullptr;
-    cardFrame(pos, size, texture, row.name, state, stateColor, kind == Kind::Open, summary);
+    cardFrame(pos, size, texture, row.name, state, stateColor, kind == Kind::Open || kind == Kind::Command, summary);
     if (!texture) { // not one of the suite's: a glyph tile from the manifest's icon keyword
         draw->AddRectFilled(i0, ImVec2(i0.x + icon, i0.y + icon), ImGui::GetColorU32(theme::gray(6)), icon * 0.22f);
         if (iconFont) {
@@ -466,6 +476,7 @@ void App::toolCard(const ToolRowView& row, ImVec2 pos, ImVec2 size, const std::s
     }
     if (kind != Kind::None) {
         const char* glyph = kind == Kind::Open       ? kIconLaunch
+                            : kind == Kind::Command  ? kIconCopy
                             : kind == Kind::Update   ? kIconSync
                             : kind == Kind::Settings ? kIconSettings
                             : kind == Kind::Source   ? kIconLaunch
@@ -473,14 +484,19 @@ void App::toolCard(const ToolRowView& row, ImVec2 pos, ImVec2 size, const std::s
         const float w = actionWidth(glyph, label);
         right -= w;
         ImGui::SetCursorScreenPos(ImVec2(right, bottomY));
-        ImGui::BeginDisabled(busy && kind != Kind::Open && kind != Kind::Settings && kind != Kind::Source);
+        ImGui::BeginDisabled(busy && kind != Kind::Open && kind != Kind::Command && kind != Kind::Settings && kind != Kind::Source);
         const std::string openTip = kind == Kind::Source ? std::string(tr("Opens the tool's source repository (how to build it is in its README)"))
                                     : kind == Kind::Open && projectInfo ? trf("Opens with %s", projectInfo->name.c_str())
+                                    : kind == Kind::Command ? std::string(tr("Copies the command that adds it to Claude Code for the project above. Run it in a terminal"))
                                                          : std::string();
         // The card's one primary action: Install and Update are accent-filled, Open stays quiet (it's the usual state)
         const bool primary = kind == Kind::Install || kind == Kind::Update;
         if (actionButton(glyph, label, primary, openTip.empty() ? nullptr : openTip.c_str())) {
             if (kind == Kind::Open) launchTool(*row.installed, project);
+            else if (kind == Kind::Command) {
+                SDL_SetClipboardText(mcpSetupCommand(*row.installed, project).c_str());
+                setStatus(tr("Copied. Paste it into a terminal; other AI clients take the part after \"--\""), false);
+            }
             else if (kind == Kind::Source) SDL_OpenURL(("https://github.com/MealKit-Engine/" + row.name).c_str());
             else if (kind == Kind::Install || kind == Kind::Update) installTool(row.name);
             else if (kind == Kind::InstallEngine) requestEngineInstall(*engineRelease);
@@ -525,12 +541,13 @@ void App::toolCard(const ToolRowView& row, ImVec2 pos, ImVec2 size, const std::s
 
 bool App::canOpenWith() const {
     const std::vector<ToolRowView> rows = toolRows();
-    return std::any_of(rows.begin(), rows.end(), [](const ToolRowView& r) { return r.installed || (r.release && r.matches); });
+    return std::any_of(rows.begin(), rows.end(), [](const ToolRowView& r) { return r.window && (r.installed || (r.release && r.matches)); });
 }
 
 // Open with a tool. Tools that aren't installed yet are installed first, then opened
 void App::openWithItems(const Project& p, bool busy) {
     for (const ToolRowView& row : toolRows()) {
+        if (!row.window) continue;
         if (row.installed && row.installed->protocol == kLiveProtocol) {
             if (ImGui::MenuItem(row.name.c_str())) launchTool(*row.installed, p.directory);
         } else if (!row.installed && row.release && row.matches) {

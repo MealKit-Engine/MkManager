@@ -138,6 +138,7 @@ private:
         const Tool* installed = nullptr;
         const ToolRelease* release = nullptr; // the newest that matches an installed engine, else the newest listed
         bool matches = false;
+        bool window = true;  // false: an MCP server, nothing to open (the card gives the command an AI client needs)
         bool editor = false; // MkEditor: comes with an engine, so the card shows the engine of the chosen project (editorCard)
     };
     std::map<std::string, SDL_Texture*> m_toolIcons; // suite tools' app icons (ToolIcons.h), by name
