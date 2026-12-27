@@ -67,7 +67,7 @@ $running = $server.BeginInvoke()
 
 $platform = if ($PSVersionTable.PSVersion.Major -ge 6 -and $IsLinux) { "linux-x64" } else { "windows-x64" }
 function New-Index([string]$url, [string]$file, [string]$sha = "") {
-    if (-not $sha) { $sha = (Get-FileHash (Join-Path $www $file) -Algorithm SHA256).Hash.ToLower() }
+    if (-not $sha) { $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes((Join-Path $www $file)))).Replace("-", "").ToLower() }
     $index = Join-Path $root "index.json"
     $entry = @{ name = "MkTest"; version = "1.0.0"; platform = $platform; url = $url; size = (Get-Item (Join-Path $www $file)).Length; sha256 = $sha; protocol = 1; engines = @("0.9") }
     [IO.File]::WriteAllText($index, (@{ format = 1; engines = @(); tools = @($entry) } | ConvertTo-Json -Depth 5))

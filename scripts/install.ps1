@@ -162,6 +162,13 @@ function Continue-Download([string]$location, [string]$part, [long]$size) {
         $client.Dispose()
     }
 }
+# Not Get-FileHash: Windows PowerShell started from PowerShell 7 (or from a program that was) takes 7's module folder and has no such command
+function Get-Sha256([string]$file) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($file)
+    try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace "-", "").ToLower() } finally { $stream.Dispose(); $sha.Dispose() }
+}
+
 # Downloads an entry of the index ($folder: where installs of its kind go) and checks its SHA-256. Returns the file; Remove-Package deletes it
 # once it is installed
 function Get-Package($entry, [string]$folder) {
@@ -177,7 +184,7 @@ function Get-Package($entry, [string]$folder) {
         try { Continue-Download $entry.url $part ([long]$entry.size) }
         catch { Fail "Download failed: $($_.Exception.Message)" }
         Stop-If-Asked
-        $hash = (Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash.ToLower()
+        $hash = Get-Sha256 $part
         if ($hash -eq $entry.sha256.ToLower()) { return $part }
         Remove-Item -LiteralPath $part -Force
         if (-not $resumed) { Fail "The download doesn't match the release index (SHA-256 $hash). Nothing was installed." }
