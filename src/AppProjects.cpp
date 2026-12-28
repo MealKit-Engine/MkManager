@@ -8,6 +8,16 @@ bool lessNoCase(const std::string& a, const std::string& b) {
         return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y));
     });
 }
+// The created line of mealkit.project, "2026-12-28": noon of that day, 0 when it says something else
+long long createdTime(const std::string& text) {
+    std::tm t{};
+    if (std::sscanf(text.c_str(), "%d-%d-%d", &t.tm_year, &t.tm_mon, &t.tm_mday) != 3) return 0;
+    t.tm_year -= 1900;
+    t.tm_mon -= 1;
+    t.tm_hour = 12;
+    t.tm_isdst = -1;
+    return std::max<long long>(0, static_cast<long long>(std::mktime(&t)));
+}
 } // namespace
 
 // "3 hours ago" for the last week, the date after that
@@ -37,8 +47,8 @@ void App::projectList(bool busy) {
     std::vector<const Project*> rows;
     // A search looks through everything; otherwise gone and %TEMP% projects wait behind [Show] (projectsTab)
     for (const Project& p : m_catalog.projects()) {
-        if (!m_search[0] && !m_showHidden && !p.favorite && (!p.valid || p.temp)) continue;
-        if (containsNoCase(p.name, m_search) || containsNoCase(p.directory, m_search)) rows.push_back(&p);
+        if (!m_search[0] && m_tagFilter.empty() && !m_showHidden && !p.favorite && (!p.valid || p.temp)) continue;
+        if (matchesList(p)) rows.push_back(&p);
     }
     if (m_sortColumn > 0) {
         auto less = [&](const Project* a, const Project* b) {
@@ -66,7 +76,7 @@ void App::projectList(bool busy) {
     if (rows.empty()) {
         ImGui::Dummy(ImVec2(0, 24.0f));
         theme::FontScope font(theme::kBodyLarge);
-        ImGui::TextDisabled("%s", m_search[0] ? tr("No projects match the search.") : tr("Every project here is hidden: [Show] above lists them."));
+        ImGui::TextDisabled("%s", m_search[0] || !m_tagFilter.empty() ? tr("No projects match the search.") : tr("Every project here is hidden: [Show] above lists them."));
     }
 
     const float dpi = ImGui::GetStyle().FontScaleDpi;
@@ -94,7 +104,7 @@ void App::projectList(bool busy) {
             state = folder ? tr("no mealkit.project") : tr("folder missing");
             stateColor = theme::danger();
         } else if (!engine) {
-            const Release* release = Catalog::releaseFor(p, m_releases);
+            const Release* release = releaseFor(p);
             state = release ? trf("Engine %s not installed", release->version.c_str()) : std::string(tr("engine not found"));
             if (!release) stateColor = theme::danger();
         }
@@ -194,6 +204,20 @@ void App::projectList(bool busy) {
                 requestRow(p.directory, RowAction::Sync);
             }
             ImGui::EndDisabled();
+            // What only this PC has, left of the button that sends it
+            if (const GitState git = m_git.state(p.directory); !git.quiet()) {
+                std::string text;
+                if (git.changed > 0) text = trf("%d changed", git.changed);
+                if (git.ahead > 0) text += (text.empty() ? "" : ", ") + trf("%d to send", git.ahead);
+                theme::FontScope font(theme::kBody);
+                const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+                right -= size.x + 6.0f * dpi;
+                const ImVec2 at(right, rowPos.y + (rowHeight - size.y) * 0.5f);
+                draw->AddText(at, ImGui::GetColorU32(theme::accent()), text.c_str());
+                if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(at, ImVec2(at.x + size.x, at.y + size.y)))
+                    ImGui::SetTooltip("%s", tr("Files changed since the last commit, and commits the others don't have yet. [Sync] sends both."));
+                right -= 6.0f * dpi;
+            }
         }
         // The selected row opens in a tool without going through a menu (only there, so the list stays quiet)
         if (p.valid && isSelected && canOpenWith()) {
@@ -215,7 +239,7 @@ void App::projectList(bool busy) {
             action = RowAction::Locate;
             actionTip = tr("Moved it? Pick where the folder is now.");
         } else if (p.valid && !engine) {
-            if (const Release* release = Catalog::releaseFor(p, m_releases)) {
+            if (const Release* release = releaseFor(p)) {
                 actionGlyph = kIconDownload;
                 actionLabel = trf("Install Engine %s", release->version.c_str());
                 action = RowAction::InstallEngine;
@@ -229,12 +253,12 @@ void App::projectList(bool busy) {
         } else if (engine && m_catalog.needsUpgrade(p)) {
             actionGlyph = kIconUp;
             actionLabel = trf("Upgrade %s -> %s", p.engineVersion.c_str(), engine->version.c_str());
-            action = RowAction::Upgrade;
-            actionTip = tr("Made with an older engine: brings it to this one.");
+            action = RowAction::ChangeEngine;
+            actionTip = tr("Made with another engine version. Shows what changes before it does anything.");
         }
         const bool installs = actionGlyph && action == RowAction::InstallEngine; // waits its turn behind another job
         if (installs) {
-            const Release* release = Catalog::releaseFor(p, m_releases);
+            const Release* release = releaseFor(p);
             if (const JobState job = jobState(jobKey({"engine", release->version})); job != JobState::None) {
                 actionGlyph = nullptr;
                 state = jobStateText(job);
@@ -269,16 +293,21 @@ void App::projectList(bool busy) {
                                 6.0f * dpi);
             draw->AddText(ImVec2(right + tagPad, y + tagV), ImGui::GetColorU32(theme::gray(11)), version.c_str());
         }
-        // Last change, in the secondary text color (full date and time in the tooltip of the row's text area)
-        if (p.valid && p.modified > 0) {
-            const std::string when = modifiedText(p.modified);
+        // One date, in the secondary text color: the one the list is sorted by, else when it was last opened. The tooltip has all three
+        const long long opened = lastOpened(p);
+        const long long created = m_sortColumn == 3 ? createdTime(p.created) : 0;
+        const long long shownTime = m_sortColumn == 4 || (created == 0 && opened == 0) ? p.modified : created != 0 ? created : opened;
+        if (p.valid && shownTime > 0) {
+            const std::string when = modifiedText(shownTime);
             theme::FontScope font(theme::kBody);
             const ImVec2 text = ImGui::CalcTextSize(when.c_str());
             right -= text.x + 20.0f * dpi;
             draw->AddText(ImVec2(right, rowPos.y + (rowHeight - text.y) * 0.5f), ImGui::GetColorU32(theme::gray(11)), when.c_str());
             const ImVec2 mouse = ImGui::GetIO().MousePos;
             if (ImGui::IsWindowHovered() && mouse.x >= right && mouse.x < right + text.x && mouse.y >= rowPos.y && mouse.y < rowPos.y + rowHeight)
-                ImGui::SetTooltip("%s", tr("Last modified"));
+                ImGui::SetTooltip("%s\n%s%s%s", trf("Last opened: %s", opened > 0 ? modifiedText(opened).c_str() : tr("not known")).c_str(),
+                                  trf("Last modified: %s", modifiedText(p.modified).c_str()).c_str(), p.created.empty() ? "" : "\n",
+                                  p.created.empty() ? "" : trf("Created: %s", p.created.c_str()).c_str());
         }
 
         // Name and path, clipped before the right side so nothing there is pushed out
@@ -344,6 +373,23 @@ void App::projectList(bool busy) {
                 ImGui::SetTooltip("%s", p.valid ? tr("Move Folder...") : tr("Find Folder..."));
             }
         }
+        // Tags right of the name, as many as fit
+        if (const ProjectRecord* record = m_records.find(p.directory); record && !renaming) {
+            float x = textX;
+            {
+                theme::FontScope font(nameSize, true);
+                x += ImGui::CalcTextSize(name.c_str()).x + 10.0f * dpi;
+            }
+            theme::FontScope font(theme::kCaption);
+            const float tagPad = 6.0f * dpi, height = ImGui::GetTextLineHeight() + 4.0f * dpi, y = rowPos.y + rowHeight * 0.5f - height - 1.0f * dpi;
+            for (const std::string& tag : record->tags) {
+                const float w = ImGui::CalcTextSize(tag.c_str()).x + tagPad * 2;
+                if (x + w > textRight) break;
+                draw->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + height), ImGui::GetColorU32(theme::gray(6)), 4.0f * dpi);
+                draw->AddText(ImVec2(x + tagPad, y + 2.0f * dpi), ImGui::GetColorU32(theme::gray(11)), tag.c_str());
+                x += w + 4.0f * dpi;
+            }
+        }
         mkkit::rowText(*draw, ImVec2(textX, rowPos.y), ImVec2(textRight, rowPos.y + rowHeight),
                        {.name = renaming ? std::string() : name, .detail = p.directory, .large = true, .dim = !p.valid});
 
@@ -399,9 +445,17 @@ void App::engineMenu(const Engine& e, const std::vector<std::string>& users) {
     ImGui::BeginDisabled(!users.empty());
     if (ImGui::MenuItem(iconLabel(kIconRemove, tr("Remove from List")).c_str())) m_pendingEngineRemove = e.directory;
     ImGui::EndDisabled();
-    if (users.empty()) return ImGui::SetItemTooltip("%s", tr("The engine's folder stays where it is."));
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", trf("Projects in your list use it: %s", users.size() == 1 ? users[0].c_str() : (users[0] + ", ...").c_str()).c_str());
+    const std::string inUse = users.empty() ? std::string() : trf("Projects in your list use it: %s", users.size() == 1 ? users[0].c_str() : (users[0] + ", ...").c_str());
+    const auto tip = [](const std::string& text) {
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", text.c_str());
+    };
+    tip(users.empty() ? std::string(tr("The engine's folder stays where it is.")) : inUse);
+    // Only what the Manager put there itself: a source checkout is the user's own
+    if (!installedByManager(e) || !sameDirectory(e.directory, pathJoin(enginesRoot(), e.version))) return;
+    ImGui::BeginDisabled(!users.empty() || m_job.running());
+    if (ImGui::MenuItem(iconLabel(kIconCancel, tr("Remove from this PC...")).c_str())) m_confirmEngineRemove = e.directory;
+    ImGui::EndDisabled();
+    if (!users.empty()) tip(inUse);
 }
 
 void App::enginesTab() {
@@ -480,7 +534,7 @@ void App::enginesTab() {
         reload();
     }
 
-    // Engines to install from the release index (only the newest patch of each MINOR is listed: engine docs/DECISIONS.md "How the Manager installs")
+    // Engines to install from the release index (the newest patch of each MINOR, older ones on request: engine docs/DECISIONS.md "How the Manager installs")
     ImGui::Spacing();
     ImGui::SeparatorText(tr("Install"));
     const std::string index = releaseIndex();
@@ -499,27 +553,7 @@ void App::enginesTab() {
         ImGui::TextDisabled("%s", m_releasesError.c_str());
         return;
     }
-    if (ImGui::BeginTable("##releases", 3, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn(tr("Version"), ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("0.00.00  ").x);
-        ImGui::TableSetupColumn(tr("Size"), ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Build Editor  ").x * 1.4f);
-        ImGui::TableHeadersRow();
-        for (const Release& r : m_releases) {
-            ImGui::PushID(r.version.c_str());
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::TextUnformatted(r.version.c_str());
-            ImGui::TableNextColumn();
-            ImGui::Text("%.0f MB", static_cast<double>(r.size) / (1024.0 * 1024.0));
-            ImGui::TableNextColumn();
-            const JobState state = jobState(jobKey({"engine", r.version}));
-            if (m_catalog.hasEngineVersion(r.version)) ImGui::TextUnformatted(tr("installed"));
-            else if (state != JobState::None) ImGui::TextDisabled("%s", state == JobState::Waiting ? tr("Waiting") : tr("Installing..."));
-            else if (iconButton(kIconDownload, tr("Install"), true)) requestEngineInstall(r);
-            ImGui::PopID();
-        }
-        ImGui::EndTable();
-    }
+    releaseTable();
 }
 
 } // namespace mkmanager

@@ -5,11 +5,11 @@ Hub app for the [MealKit](https://github.com/MealKit-Engine/MealKit) tool family
 > **Beta (v0.x).** MealKit is under active development: APIs and file formats may change between versions, and projects are moved forward with the upgrade tool. Feedback and bug reports are welcome.
 
 - **Language packs** (Settings > General): installs, updates and removes languages of the editor and the tools from the release index into `<user folder>/languages`.
-- **Projects**: recent and favorite projects (the same list the editor keeps), search, create a new project, import a folder (or drag it into the window), open it in its engine's editor, upgrade it when the engine is newer, show the folder. New Project lists the registry's source modules to add (`new_project.ps1 -Modules`; `--modules a,b` on the command line). A project's modules are managed afterwards in the editor's [Modules] window.
+- **Projects**: recent and favorite projects (the same list the editor keeps), search, create a new project, import a folder (or drag it into the window), open it in its engine's editor, show the folder. Rows show tags (with a filter), the last opened time and what git hasn't sent. [Change Engine...] lists what the engine's `upgrade_project.ps1 -DryRun` would change first. [Duplicate...], [Archive...] and [Size on Disk...] (clears build folders). [Build & Export...] runs the engine's `build.ps1` for this system, web, Android and Windows. New Project has a picker for the registry's source modules (`new_project.ps1 -Modules`; `--modules a,b` on the command line). A project's modules are managed afterwards in the editor's [Modules] window.
 - **Mods**: a project's menu has [Mods...] for the mods of the game itself (`<game data>/<project name>/mods`, `src/AppMods.cpp`; `--mods-dialog <folder>` for screen checks). Not the same as a project's source modules.
 - **Jobs**: installs, [Get Game...], [Sync] and editor builds run in the background, one after another. The strip at the bottom shows how far they are (bytes, when something is downloaded), [Stop], and [Resume] or [Try Again] afterwards. [Jobs] in the header keeps the last 20 with what they printed.
-- **Settings > Engines**: the engines your projects point to, plus folders you add. [Remove from List] takes one off that no listed project uses; its folder stays. Builds an engine's editor when it is missing. Installs engines from the release index (`scripts/install.ps1`: download, SHA-256 check, extract) without building them.
-- **Tools**: every MealKit tool of the release index (MkAudio, MkUI, MkRender, ...) and every installed one in one list, each with one button: install (matched to an installed engine), update, or open with the project picked above the cards. Update All, uninstall, and Open with Tool on the selected project (installs first when needed). MealKit-MCP (manifest `kind mcp`) has no window: its button copies the command that adds it to Claude Code for that project.
+- **Settings > Engines**: the engines your projects point to, plus folders you add. [Remove from List] takes one off that no listed project uses; its folder stays. [Remove from this PC...] deletes one the Manager installed. Builds an engine's editor when it is missing. Installs engines from the release index (`scripts/install.ps1`: download, SHA-256 check, extract) without building them, older versions and release notes included.
+- **Tools**: every MealKit tool of the release index (MkAudio, MkUI, MkRender, ...) and every installed one in one list, each with one button: install (matched to an installed engine), update, or open with the project picked above the cards. Update All, [Go Back] to the version before (one is kept), uninstall, and Open with Tool on the selected project (installs first when needed). MealKit-MCP (manifest `kind mcp`) has no window: its button copies the command that adds it to Claude Code for that project.
 
 The Manager does not link the engine. It talks to it only through files and command lines, so one Manager works with every engine version:
 
@@ -18,7 +18,8 @@ The Manager does not link the engine. It talks to it only through files and comm
 | recent and favorite projects (shared with the editor) | `%LOCALAPPDATA%\MealKit\recent_projects.txt`, `favorite_projects.txt` |
 | engines added in the Manager | `%LOCALAPPDATA%\MealKit\engines.txt` |
 | the last finished jobs, for [Jobs] and `--jobs` | `%LOCALAPPDATA%\MealKit\manager_jobs.txt` |
-| the size of text and buttons in percent (Settings > General, this window only) | `%LOCALAPPDATA%\MealKit\manager_settings.txt` (`uiScale`) |
+| the size of text and buttons in percent (Settings > General, this window only) | `%LOCALAPPDATA%\MealKit\manager_settings.txt` (`uiScale`); `previewReleases on` when preview versions are offered |
+| tags and last opened times of projects | `%LOCALAPPDATA%\MealKit\manager_projects.txt` |
 | language (no line: the system's) and extra tool folders | `%LOCALAPPDATA%\MealKit\editor_settings.txt` (`language`, `toolPath` lines) |
 | a project's engine | `mealkit.project`: `engine <folder>`, `engineVersion <version>` |
 | an engine | `VERSION`, `build\Editor\bin\MkEditor.exe`, `tools\new_project.ps1`, `tools\upgrade_project.ps1` |
@@ -53,6 +54,8 @@ MkManager --releases                               engines in the release index 
 MkManager --get <git address> [--path <location>]  clone a game, add it to the list and install the engine version it needs; the same again goes on with a get that was stopped
 MkManager --import <project folder>                add a project to the list
 MkManager --remove-engine <engine folder>          take an engine off the list; its folder stays (refused while a listed project uses it)
+MkManager --duplicate <project folder> --name <Name> [--path <folder>]   copy a project under a new name, without builds and git history
+MkManager --tags <project folder> ["<tag>, <tag>"]    print or set a project's tags
 MkManager --jobs [<number>]                        the window's last finished jobs, newest first; with a number also that one's output
 MkManager --sync <project folder> [--mine <file>]... [--received <file>]...   commit my changes, receive, build the game code, push (the project menu's [Sync]); after "conflicts" run again with a choice per file
 MkManager --sync-abort <project folder>            give up an open merge
@@ -72,7 +75,11 @@ MkManager --frames N --capture shot.png            draw N frames, save the last 
 
 `install.ps1 setup` (compiler, git through winget) can't be stopped from here: Windows shows its own window for it, with a cancel button.
 
-`--drop <folder>` (as if dragged into the window), `--jobs-dialog` and `--ui-scale <percent>` are for screen checks.
+`--drop <folder>` (as if dragged into the window), `--jobs-dialog`, `--ui-scale <percent>` and, each with a project folder, `--change-engine-dialog`, `--duplicate-dialog`, `--archive-dialog`, `--tags-dialog`, `--size-dialog` and `--export-dialog` are for screen checks.
+
+### The release index
+
+`install.ps1` reads `index.json` of MealKit-Releases. Entries under `preview` are used only with `-Preview` (Settings > General > [Get preview versions]). With a public key in `$indexKeys` it reads only an index signed with that key; there is none yet. The engine's `tools/release_index.ps1` writes and signs the index.
 
 Every action is in one command table: Ctrl+P opens the command palette, F1 lists the shortcuts (click one to change it; kept in `shortcuts.txt` in the app's folder), and `--command <name>` / `--palette <text>` drive them from the command line.
 

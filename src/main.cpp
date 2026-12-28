@@ -6,6 +6,8 @@
 //   MkManager --sync <project folder> [--mine <file>]... [--received <file>]...   commit my changes, receive, build, push (prints SYNC lines, exit code: Sync.h);
 //                  after "conflicts" run it again with a choice per listed file;   --sync-abort <project folder>   gives up an open merge
 //   MkManager --import <project folder>                      adds a project folder to the list;   --remove-engine <engine folder>   takes an engine off it (the folder stays)
+//   MkManager --duplicate <project folder> --name <NewName> [--path <location>]   a copy without builds and git history, under a new name, added to the list
+//   MkManager --tags <project folder> [<tag,tag>]             prints a project's tags, or sets them ("" clears them)
 //   MkManager --jobs [<number>]                               the window's last finished jobs, or one of them with its output
 //   MkManager --open <project folder>                         opens that project in its engine's editor without a window
 //   MkManager --releases | --install-engine <version> | --install-tool <name>   the release index (MEALKIT_RELEASE_INDEX) / install from it
@@ -109,6 +111,7 @@ int openProject(const mkmanager::Catalog& catalog, const std::string& directory)
         std::printf("cannot start the editor: %s\n", error.c_str());
         return 1;
     }
+    mkmanager::ProjectRecords().setOpened(project.directory, static_cast<long long>(std::time(nullptr)));
     std::printf("opened %s with %s\n", project.name.c_str(), engine->editorExe.c_str());
     return 0;
 }
@@ -232,6 +235,57 @@ int importProject(mkmanager::Catalog& catalog, const std::string& path) {
     }
     catalog.addRecent(project.directory);
     std::printf("imported %s: %s\n", project.name.c_str(), project.directory.c_str());
+    return 0;
+}
+
+// --duplicate: the screen's [Duplicate...] runs this as a job. Exit code 7 when it was stopped
+int duplicateProject(mkmanager::Catalog& catalog, const std::string& folder, const std::string& name, const std::string& location) {
+    mkmanager::Project project;
+    if (!mkmanager::readProject(folder, project)) {
+        std::printf("%s has no mealkit.project\n", folder.c_str());
+        return 1;
+    }
+    const mkmanager::Engine* engine = catalog.engineFor(project);
+    const std::string script = engine ? mkcontract::joinPath(engine->directory, "tools/rename_project.ps1") : std::string();
+    if (!engine || project.engine.empty() || !mkcontract::pathExists(script)) {
+        std::printf("the engine of %s is needed for a copy: its script gives the copy its name\n", project.name.c_str());
+        return 1;
+    }
+    if (!mkmanager::validGameName(name.c_str())) {
+        std::printf("--name starts with a letter and has only letters, digits and _\n");
+        return 1;
+    }
+    const std::string target = mkcontract::joinPath(mkcontract::normalizeDirectory(location.empty() ? mkcontract::joinPath(project.directory, "..") : location), name);
+    std::string error;
+    const auto progress = [](std::uint64_t done, std::uint64_t total) { mkkit::reportProgress({done, total, -1.0f, mkmanager::trn("Copying")}); };
+    if (!mkmanager::copyProject(project.directory, target, mkmanager::stopWanted, progress, error)) {
+        std::printf("%s\n", error.c_str());
+        return mkmanager::stopWanted() ? 7 : 1;
+    }
+    mkkit::reportCommit();
+    // A relative engine line leads elsewhere from another place
+    mkmanager::Project copy;
+    if (mkmanager::readProject(target, copy) && !mkmanager::sameDirectory(copy.engine, project.engine)) mkmanager::setProjectEngine(target, engine->directory);
+    std::string output;
+    const int code = project.name == name ? 0 : mkmanager::runProcess(mkmanager::powershellArgs(script, {"-Project", target, "-Name", name}), output);
+    std::printf("%s", output.c_str());
+    catalog.addRecent(target);
+    if (code != 0) {
+        std::printf("the copy is in %s, but it still has the name %s\n", target.c_str(), project.name.c_str());
+        return 1;
+    }
+    std::printf("duplicated %s to %s\n", project.name.c_str(), target.c_str());
+    return 0;
+}
+
+// --tags <folder> [<tag,tag>]
+int tagsCommand(const std::string& folder, const std::string* tags) {
+    mkmanager::ProjectRecords records;
+    const std::string directory = mkcontract::normalizeDirectory(folder);
+    if (tags) return records.setTags(directory, mkmanager::parseTags(*tags)) ? 0 : 1;
+    records.load();
+    const mkmanager::ProjectRecord* r = records.find(directory);
+    std::printf("%s\n", r ? mkmanager::joinTags(r->tags).c_str() : "");
     return 0;
 }
 
@@ -463,6 +517,8 @@ int main(int argc, char** argv) {
     std::string shareFolder, shareTitle, shareDialogFolder;
     bool shareBack = false;
     std::string loginCodeFile, installVersion, installTool, askEngine, modsDialog, getAddress, syncFolder, syncDialog, importFolder, engineToRemove;
+    std::string duplicateFolder, copyName, tagsFolder, tagsText, rowDialog, rowDialogFolder;
+    bool setTags = false;
     std::vector<std::string> drops;
     int jobsNumber = -1;
     bool jobsDialog = false;
@@ -480,6 +536,14 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--import") == 0 && i + 1 < argc) importFolder = argv[++i];
         else if (std::strcmp(argv[i], "--remove-engine") == 0 && i + 1 < argc) engineToRemove = argv[++i];
         else if (std::strcmp(argv[i], "--jobs") == 0) jobsNumber = i + 1 < argc && std::atoi(argv[i + 1]) > 0 ? std::atoi(argv[++i]) : 0;
+        else if (std::strcmp(argv[i], "--duplicate") == 0 && i + 1 < argc) duplicateFolder = argv[++i];
+        else if (std::strcmp(argv[i], "--name") == 0 && i + 1 < argc) copyName = argv[++i];
+        else if (std::strcmp(argv[i], "--tags") == 0 && i + 1 < argc) {
+            tagsFolder = argv[++i];
+            if (i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0) tagsText = argv[++i], setTags = true;
+        } else if (const std::string option = argv[i]; option.size() > 9 && i + 1 < argc && // screen checks: App::showRowDialog
+                 (option == "--change-engine-dialog" || option == "--duplicate-dialog" || option == "--archive-dialog" || option == "--tags-dialog" ||
+                  option == "--size-dialog" || option == "--export-dialog")) rowDialog = option, rowDialogFolder = argv[++i];
         else if (std::strcmp(argv[i], "--jobs-dialog") == 0) jobsDialog = true;
         else if (std::strcmp(argv[i], "--drop") == 0 && i + 1 < argc) drops.push_back(argv[++i]); // screen checks: as if dragged into the window
         else if (std::strcmp(argv[i], "--sync-dialog") == 0 && i + 1 < argc) syncDialog = argv[++i];
@@ -531,7 +595,8 @@ int main(int argc, char** argv) {
         }
     }
     if (uninstall) return uninstallManager(assumeYes);
-    if (!syncFolder.empty() || !getAddress.empty() || !installVersion.empty() || !installTool.empty() || loginOnly) mkmanager::watchInterrupt();
+    if (!syncFolder.empty() || !getAddress.empty() || !installVersion.empty() || !installTool.empty() || !duplicateFolder.empty() || loginOnly) mkmanager::watchInterrupt();
+    if (!tagsFolder.empty()) return tagsCommand(tagsFolder, setTags ? &tagsText : nullptr);
     if (jobsNumber >= 0) return printJobs(jobsNumber);
     if (!syncFolder.empty()) return syncCommand(syncFolder, syncChoices, syncAbort);
     mkmanager::applyBuildCache(); // the sync's game build and every other job below inherit the team cache
@@ -542,7 +607,7 @@ int main(int argc, char** argv) {
     if (logoutOnly) return logoutCommand();
     removeOldExe();
     if (releases || !installVersion.empty() || !installTool.empty()) return installCommand(installVersion, installTool);
-    const bool windowless = list || !newName.empty() || !open.empty() || !getAddress.empty() || !importFolder.empty() || !engineToRemove.empty();
+    const bool windowless = list || !newName.empty() || !open.empty() || !getAddress.empty() || !importFolder.empty() || !engineToRemove.empty() || !duplicateFolder.empty();
     if (common.frames == 0 && !windowless) {
         const int setup = setupFromPackage(!noLaunch);
         if (setup >= 0) return setup;
@@ -558,6 +623,7 @@ int main(int argc, char** argv) {
         if (!open.empty()) return openProject(catalog, open);
         if (!getAddress.empty()) return getGame(catalog, getAddress, newPath.empty() ? "." : newPath);
         if (!importFolder.empty()) return importProject(catalog, importFolder);
+        if (!duplicateFolder.empty()) return duplicateProject(catalog, duplicateFolder, copyName, newPath);
         if (!engineToRemove.empty()) return removeEngine(catalog, engineToRemove);
         return printList(catalog);
     }
@@ -598,6 +664,7 @@ int main(int argc, char** argv) {
         if (!askEngine.empty()) app.showEngineInstall(askEngine);
         if (!modsDialog.empty()) app.showMods(modsDialog);
         if (jobsDialog) app.showJobs();
+        if (!rowDialog.empty()) app.showRowDialog(rowDialog, rowDialogFolder);
         for (const std::string& path : drops) app.dropPath(path);
         if (!syncDialog.empty()) {
             std::vector<std::string> files;
@@ -612,6 +679,7 @@ int main(int argc, char** argv) {
     };
     hooks.event = [&](const SDL_Event& event) {
         if (event.type == SDL_EVENT_WINDOW_MOVED || event.type == SDL_EVENT_WINDOW_RESIZED) trackPlacement(app.window, normal);
+        if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) app.focusGained();
         if (event.type == SDL_EVENT_DROP_FILE && event.drop.data) app.dropPath(event.drop.data);
     };
     hooks.uiScale = [&] { return app.uiScale(); };

@@ -2,24 +2,32 @@
 //   mkmanager_tests   PASS or FAILED at the end
 #include "Catalog.h"
 #include "DesktopEntries.h"
+#include "DiskUse.h"
+#include "Exports.h"
 #include "Get.h"
 #include "GitProgress.h"
+#include "GitState.h"
 #include "Job.h"
 #include "Strings.h"
 #include "History.h"
 #include "Share.h"
 #include "Lfs.h"
+#include "Records.h"
 #include "Sync.h"
 
 #include <mkkit/StringsTest.h>
 
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 #ifndef _WIN32
 #include <sys/wait.h>
@@ -908,6 +916,145 @@ void testRunProcess() {
     CHECK(runProcess({"no-such-program-here"}, output) != 0 && output.find("Cannot start") != std::string::npos);
 }
 
+void testReleaseChannels(const fs::path& root) {
+    const std::string p = kPlatform;
+    const std::string list = "manager\t0.12.0\t1\thttps://x/a.zip\tab\t" + p + "\t\t\n"
+                             "manager\t0.13.0\t1\thttps://x/b.zip\tab\t" + p + "\thttps://x/v0.9.72/release-notes.md\tpreview\n"
+                             "tool\tMkUI\t0.30.0\t1\thttps://x/c.zip\tab\t1\t0.9\tScreens\tui\t" + p + "\thttps://x/n.md\tpreview\n"
+                             "engine\t0.9.72\t1\thttps://x/d.zip\tab\t" + p + "\thttps://x/n.md\tpreview\n"
+                             "engine\t0.9.9\t1\thttps://x/e.zip\tab\t" + p + "\nengine\t0.10.1\t1\thttps://x/f.zip\tab\t" + p + "\n"
+                             "engine\t0.9.70\t1\thttps://x/g.zip\tab\t" + p + "\n";
+    CHECK(parseManagerRelease(list).version == "0.12.0");
+    CHECK(parseManagerRelease(list, true).version == "0.13.0" && parseManagerRelease(list, true).preview);
+    CHECK(parseManagerRelease(list, true).notes == "https://x/v0.9.72/release-notes.md");
+    const std::vector<ToolRelease> tools = parseToolReleases(list);
+    CHECK(tools.size() == 1 && tools[0].preview && tools[0].notes == "https://x/n.md" && tools[0].icon == "ui");
+    const std::vector<Release> engines = parseReleaseList(list);
+    CHECK(engines.size() == 4 && engines[0].preview && !engines[1].preview && engines[1].notes.empty());
+    const auto groups = releasesByMinor(engines);
+    CHECK(groups.size() == 2 && groups[0].size() == 1 && groups[0][0]->version == "0.10.1");
+    CHECK(groups.size() == 2 && groups[1].size() == 3 && groups[1][0]->version == "0.9.72" && groups[1][2]->version == "0.9.9");
+
+    CHECK(previousToolVersion("MkUI", str(root)).empty());
+    write(root / ".previous/MkUI/mealkit-tool.txt", "@format tool 1\nname MkUI\nversion 0.28.0\n");
+    CHECK(previousToolVersion("MkUI", str(root)) == "0.28.0");
+    Engine e;
+    e.directory = str(root / "0.9.9");
+    CHECK(!installedByManager(e));
+    write(root / "0.9.9/INSTALLED", "");
+    CHECK(installedByManager(e));
+
+    const Toolchain t = parseToolchain("compiler\tok\tclang++\npackages\tok\tapt-get install -y clang\nweb\tmissing\tEmscripten\nandroid\tok\t\n");
+    CHECK(t.installCommand == "apt-get install -y clang" && t.web.checked && !t.web.ready() && t.web.missing == "Emscripten" && t.android.ready() && !t.windows.checked);
+}
+
+void testNotes() {
+    const std::vector<NoteLine> n = parseNotes("# MealKit 0.9.72\r\n\r\n\r\n## Faster `builds`\n- **Export** is at [the manual](https://x/y) (new)\n  - inner 2 * 3\nplain\n#hash\n");
+    using Kind = NoteLine::Kind;
+    CHECK(n.size() == 7);
+    if (n.size() != 7) return;
+    CHECK(n[0].kind == Kind::Title && n[0].text == "MealKit 0.9.72");
+    CHECK(n[1].kind == Kind::Space && n[2].kind == Kind::Heading && n[2].text == "Faster builds");
+    CHECK(n[3].kind == Kind::Bullet && n[3].text == "Export is at the manual (new)" && n[3].indent == 0);
+    CHECK(n[4].kind == Kind::Bullet && n[4].text == "inner 2 * 3" && n[4].indent == 1);
+    CHECK(n[5].kind == Kind::Text && n[6].text == "#hash");
+    const std::string file = notesFile("https://x/download/v0.9.72/release-notes.md?a=1");
+    CHECK(file.find("v0.9.72-release-notes.md-a-1") != std::string::npos);
+    CHECK(notesFile("nothing").empty() && notesFile("https://x/").empty());
+    CHECK(notesFile("https://x/../../y").find("..-y") != std::string::npos); // never out of its folder
+}
+
+void testRecords(const fs::path& root) {
+    CHECK((parseTags(" 2D, prototype ,,2d, a\tb") == std::vector<std::string>{"2D", "prototype", "ab"}));
+    CHECK(parseTags("1,2,3,4,5,6,7,8,9,10").size() == ProjectRecords::kMostTags);
+    CHECK(parseTags("\xEA\xB0\x80\xEA\xB0\x80\xEA\xB0\x80\xEA\xB0\x80\xEA\xB0\x80\xEA\xB0\x80\xEA\xB0\x80\xEA\xB0\x80\xEA\xB0\x80")[0].size() == 24); // whole characters
+    CHECK(joinTags({"a", "b"}) == "a, b" && joinTags({}).empty());
+    fs::create_directories(root);
+    const std::string file = str(root / "projects.txt"), one = str(root / "One"), two = str(root / "Two");
+    ProjectRecords a(file), b(file);
+    CHECK(a.setTags(one, {"2D"}) && b.setOpened(one, 1000) && b.setTags(two, {"old", "2D"})); // the second window keeps what the first wrote
+    a.load();
+    CHECK(a.find(one) && a.find(one)->opened == 1000 && a.find(one)->tags == std::vector<std::string>{"2D"});
+    CHECK((a.allTags() == std::vector<std::string>{"2D", "old"}));
+    CHECK(a.moved(one, str(root / "Three")) && !a.find(one) && a.find(str(root / "Three"))->opened == 1000);
+    CHECK(a.setTags(two, {}) && (b.load(), !b.find(two))); // nothing left to say about it
+    CHECK(lastLive(one) == 0);
+    fs::create_directories(root / "One/build/live");
+    CHECK(std::llabs(lastLive(one) - static_cast<long long>(std::time(nullptr))) < 60);
+}
+
+void testGitState(const fs::path& root) {
+    const GitState s = parseGitState("# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n1 .M N... 100644 100644 100644 a a x.txt\n"
+                                     "2 R. N... 100644 100644 100644 a a R100 y\tz\n? new.txt\nu UU N... 1 1 1 1 a a a c.txt\n! ignored\n");
+    CHECK(s.known && s.upstream && s.ahead == 2 && s.changed == 4 && !s.quiet());
+    CHECK(!parseGitState("fatal: not a git repository\n").known);
+    // On a real repository, read by the thread
+    fs::create_directories(root);
+    std::string output;
+    if (runProcess({"git", "-C", str(root), "init", "-q"}, output) != 0) return;
+    write(root / "a.txt", "a");
+    GitWatch watch([](const std::vector<std::string>& args, std::string& out) { return runProcess(args, out); }, {});
+    watch.read({str(root), str(root / "none")});
+    for (int i = 0; i < 200 && !watch.state(str(root)).known; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(watch.state(str(root)).changed == 1 && !watch.state(str(root)).upstream);
+    CHECK(!watch.state(str(root / "none")).known);
+}
+
+void testDiskUse(const fs::path& root) {
+    const fs::path game = root / "Game";
+    write(game / "mealkit.project", std::string(10, 'x'));
+    write(game / "assets/a.png", std::string(100, 'x'));
+    write(game / "assets/build/keep.txt", std::string(1, 'x')); // only the top build folder is left out
+    write(game / "build/linux/Editor/x.o", std::string(1000, 'x'));
+    write(game / "build/Release/CMakeCache.txt", std::string(200, 'x'));
+    write(game / "build/live/editor.txt", std::string(3, 'x'));
+    write(game / "build/qa/report.txt", std::string(4, 'x'));
+    write(game / "export/linux/Game/Game", std::string(5000, 'x'));
+    write(game / ".git/objects/1", std::string(30, 'x'));
+    std::atomic<bool> stop{false};
+    DiskUse use = measureProject(str(game), stop);
+    CHECK(use.total == 6348 && use.build == 1207 && use.exported == 5000 && use.git == 30 && use.clearable == 1200);
+
+    std::uint64_t done = 0, total = 0;
+    std::string error;
+    const auto progress = [&](std::uint64_t d, std::uint64_t t) { done = d, total = t; };
+    CHECK(copyProject(str(game), str(root / "Copy"), [] { return false; }, progress, error));
+    CHECK(done == 111 && total == 111 && fs::exists(root / "Copy/assets/build/keep.txt"));
+    CHECK(!fs::exists(root / "Copy/build") && !fs::exists(root / "Copy/export") && !fs::exists(root / "Copy/.git"));
+    CHECK(!copyProject(str(game), str(root / "Copy"), [] { return false; }, progress, error) && fs::exists(root / "Copy/mealkit.project"));
+    error.clear();
+    CHECK(copyProject(str(game), str(game / "Inside"), [] { return false; }, progress, error) && !fs::exists(game / "Inside/Inside"));
+    error.clear();
+    CHECK(!copyProject(str(game), str(root / "Stopped"), [] { return true; }, progress, error) && error == "stopped" && !fs::exists(root / "Stopped"));
+
+    CHECK(clearBuildFolders(str(game), error));
+    CHECK(!fs::exists(game / "build/linux") && !fs::exists(game / "build/Release") && fs::exists(game / "build/live/editor.txt") && fs::exists(game / "build/qa/report.txt"));
+    CHECK(fs::exists(game / "export/linux/Game/Game") && buildFolders(str(game)).empty());
+}
+
+void testExports(const fs::path& root) {
+    write(root / "profiles/steam.profile", "@format profile 1\nlabel Steam demo\nconfig = Export\noutput export/demo\n");
+    write(root / "profiles/win.profile", "config Export\nplatform windows\n");
+    write(root / "profiles/broken.profile", "label Nothing\n");
+    const std::vector<BuildTarget> t = buildTargets(str(root), "linux");
+    CHECK(t.size() == 7);
+    if (t.size() == 7) {
+        CHECK(t[0].config == "profile:steam" && t[0].label == "Steam demo" && t[0].blocked.empty() && t[0].platform == "linux");
+        CHECK(t[1].config == "profile:win" && t[1].label == "win" && t[1].blocked == "windows");
+        CHECK(t[2].config == "Export" && t[3].config == "WindowsExport" && t[3].platform == "windows" && t[5].platform == "android" && t[6].config == "Editor");
+    }
+    CHECK(buildTargets(str(root / "none"), "windows").size() == 2);
+
+    mkkit::JobProgress p;
+    CHECK(readBuildProgress("[85/340] Building CXX object a.o", p) && p.fraction == 0.25f && !p.what.empty());
+    CHECK(!readBuildProgress("[MealKit] Export OK: /x", p) && !readBuildProgress("[1/0] x", p) && !readBuildProgress("", p));
+    CHECK(exportedFolder("[MealKit] Export OK: /a\nx\n[MealKit] Export OK: /b c/linux\r\n") == "/b c/linux" && exportedFolder("nothing").empty());
+
+    const std::vector<UpgradeChange> c = parseUpgradePreview("Upgrading 'G' (/g): engine 0.9.1 -> 0.9.2  [dry run]\n  same      a.txt\n  updated   CMakeLists.txt\r\n"
+                                                             "  modified  build.ps1  (kept; new template in build.ps1.new, 3 line(s) differ. -Force to replace)\nDone: 1 change(s)\n");
+    CHECK(c.size() == 2 && c[0].what == "updated" && c[0].file == "CMakeLists.txt" && c[1].what == "modified" && c[1].file == "build.ps1");
+}
+
 int main() {
     const fs::path root = fs::temp_directory_path() / "mkmanager_tests";
     std::error_code ec;
@@ -931,6 +1078,12 @@ int main() {
     testLfs();
     testDesktopEntries(root / "desktop");
     testRunProcess();
+    testReleaseChannels(root / "channels");
+    testNotes();
+    testRecords(root / "records");
+    testGitState(root / "gitstate");
+    testDiskUse(root / "diskuse");
+    testExports(root / "exports");
     fs::remove_all(root, ec);
     std::printf(g_failures ? "FAILED (%d)\n" : "PASS\n", g_failures);
     return g_failures ? 1 : 0;

@@ -55,7 +55,7 @@ std::string App::jobStateText(JobState state) const {
 // Whether restartJob knows how to do this again (a rename or an upgrade isn't repeated from here)
 bool App::canRestart(const std::string& key) const {
     const std::string what = keyWords(key)[0];
-    return what == "engine" || what == "tool" || what == "language" || what == "update" || what == "get" || what == "sync" || what == "build";
+    return what == "engine" || what == "tool" || what == "language" || what == "update" || what == "get" || what == "sync" || what == "build" || what == "export";
 }
 
 void App::restartJob(const std::string& key) {
@@ -83,6 +83,8 @@ void App::restartJob(const std::string& key) {
         setStatus(trf("%s is not in the project list any more", word(1).c_str()), true);
     } else if (words[0] == "build") {
         buildEditor(word(1));
+    } else if (words[0] == "export") {
+        startBuild(word(1), word(2));
     }
 }
 
@@ -122,11 +124,16 @@ void App::statusBar() {
         const char* name = m_statusError ? tr("Try Again") : tr("Resume");
         if (iconButton(kIconRefresh, name, true, nullptr, name)) return restartJob(std::string(m_resumeKey));
     }
-    if (m_statusError || !m_resumeKey.empty()) { // a failure stays until closed, and so does a job that waits to go on
+    if (!m_statusFolder.empty()) {
+        ImGui::SameLine();
+        if (iconButton(kIconFolderOpen, tr("Show Folder"), true, nullptr, tr("Show Folder"))) SDL_OpenURL(("file:///" + m_statusFolder).c_str());
+    }
+    if (m_statusError || !m_resumeKey.empty() || !m_statusFolder.empty()) { // a failure stays until closed, and so does a job that waits to go on
         ImGui::SameLine();
         if (iconButton(kIconCancel, tr("Close"), true)) {
             m_status.clear();
             m_resumeKey.clear();
+            m_statusFolder.clear();
         }
     }
 }

@@ -5,8 +5,16 @@
 #                                                                            last line: installed<TAB><folder>
 #                                                                            also tool<TAB>name<TAB>version<TAB>size<TAB>url<TAB>sha256<TAB>protocol<TAB>engines,
 #                                                                            manager<TAB>version<TAB>size<TAB>url<TAB>sha256
+#                                                                            Every line ends with <notes address> and <channel> ("" or "preview")
+#   install.ps1 removeengine -Version <x.y.z> -Root <engines>              → deletes <Root>\<version>, only an engine this script installed
+#                                                                            (it has INSTALLED); refused while its editor runs
+#   install.ps1 notes -From <url|path> -Out <file.md>                      → downloads the release notes an index entry names
 #   install.ps1 removetool -Name <tool> -Root <tools>                      → deletes <Root>\<tool> (refused while it runs) and, on Linux, its
 #                                                                            .desktop entry; projects are untouched
+#   install.ps1 toolback -Name <tool> -Root <tools>                        → swaps <Root>\<tool> with the version it had before
+#                                                                            (<Root>\.previous\<tool>, kept by "tool"), last line: installed<TAB><folder>
+#   install.ps1 archive -From <project> -Out <file.zip>                    → packs a project without what is built from it (build, export,
+#                                                                            .upgrade_backup), last line: archived<TAB><file>
 #   install.ps1 tool -Index <url|path> -Name <tool> -Root <tools>         → installs or updates <Root>\<tool> (refused while it or the editor runs;
 #                                                                            Linux: a .desktop entry for app search and the dock icon),
 #                                                                            last line: installed<TAB><folder>
@@ -24,8 +32,13 @@
 #                                                                            lfs<TAB>ok|missing<TAB><version> (git-lfs: big game files)
 #                                                                            github<TAB>ok|none<TAB><the GitHub account name git signs in with>
 #                                                                            dxc<TAB>ok|missing<TAB><dxc.exe>
+#                                                                            Linux also: packages<TAB>ok|none<TAB><command that installs the compiler and git>,
+#                                                                            web|android|windows<TAB>ok|missing<TAB><what is missing for that export>
 #   install.ps1 setup -Name git|compiler                                  → winget install of Git for Windows / Visual Studio Build Tools with C++ (Windows asks permission);
-#                                                                            last line: installed<TAB><name>
+#                                                                            Linux: the packages of both with this system's package manager, asked for
+#                                                                            through pkexec; last line: installed<TAB><name>
+#   install.ps1 setup -Name web|android                                   → Linux: Emscripten / the Android SDK parts and a JDK into <user folder>/tools,
+#                                                                            where the engine's build.ps1 looks. android needs -AcceptLicense
 #   install.ps1 login [-Out <file>]                                        → sign in to GitHub for git: Git Credential Manager (Git for Windows) opens the browser,
 #                                                                            else the GitHub CLI; the credential stays in git's own helper
 #   install.ps1 avatar -Name <account> -Out <file.png>                    → downloads the account's public GitHub picture (github.com/<account>.png, 120 px)
@@ -39,9 +52,12 @@
 # "MKJOB progress <done> <total> -1 <what>" lines, ends at the next safe point once the file MKKIT_JOB names exists, and says "MKJOB commit"
 # before it swaps folders, which is never cut short.
 # MEALKIT_SHORTCUT_DIR puts both shortcuts in that folder instead, MEALKIT_UNINSTALL_KEY renames the uninstall entry (tests).
+# Releases of the preview channel are in the index's "preview" part, which an older Manager doesn't read. list names them with their channel; tool and
+# update take one only with -Preview, engine takes any version by its number (a project may be made with one).
+# A signed index has a "signature" line over the rest of the file. The published index must have one as soon as $indexKeys below has a key.
 # The index is engine tools\release_index.ps1's format 1. url may be https, file:/// or a plain path (local tests); http only on this PC.
 param(
-    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("list", "engine", "tool", "removetool", "language", "removelanguage", "self", "shortcuts", "check", "setup", "login", "logout", "avatar", "update", "uninstall")][string]$Command,
+    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("list", "engine", "removeengine", "notes", "tool", "toolback", "archive", "removetool", "language", "removelanguage", "self", "shortcuts", "check", "setup", "login", "logout", "avatar", "update", "uninstall")][string]$Command,
     [string]$Name = "",
     [string]$Index = "",
     [string]$Version = "",
@@ -49,8 +65,15 @@ param(
     [string]$From = "",
     [string]$To = "",
     [int]$WaitPid = 0,
-    [string]$Out = "" # login: a file that gets the one-time code the browser page asks for, as soon as there is one
+    [string]$Out = "", # login: a file that gets the one-time code the browser page asks for, as soon as there is one
+    [switch]$Preview,
+    [switch]$AcceptLicense
 )
+# Public keys the published release index is signed with: "<modulus>:<exponent>" in base64, printed by engine tools\release_index.ps1 -NewKey.
+# Two while the key changes. None yet: the index is read without a check, over https only
+$indexKeys = @()
+$publishedIndex = "https://raw.githubusercontent.com/MealKit-Engine/MealKit-Releases/main/index.json"
+if ($env:MEALKIT_INDEX_TEST_KEY) { $indexKeys = @($env:MEALKIT_INDEX_TEST_KEY); $publishedIndex = $Index } # tests: this key, for whatever index is read
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue" # Invoke-WebRequest's progress bar makes 5.1 downloads very slow
 if (-not $IsLinux) { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }
@@ -183,6 +206,29 @@ function Get-Sha256([string]$file) {
     $sha = [Security.Cryptography.SHA256]::Create()
     $stream = [IO.File]::OpenRead($file)
     try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace "-", "").ToLower() } finally { $stream.Dispose(); $sha.Dispose() }
+}
+
+# Whether the text of an index is signed with one of $indexKeys. The signature is a line of its own, over the file without that line
+function Test-Index-Signature([string]$file) {
+    $bytes = [IO.File]::ReadAllBytes($file)
+    $latin = [Text.Encoding]::GetEncoding(28591) # one character per byte
+    $text = $latin.GetString($bytes)
+    $line = [regex]::Match($text, '(?m)^  "signature": "([A-Za-z0-9+/=]+)",\r?\n')
+    if (-not $line.Success) { return $false }
+    $signed = $latin.GetBytes($text.Remove($line.Index, $line.Length))
+    try { $signature = [Convert]::FromBase64String($line.Groups[1].Value) } catch { return $false }
+    foreach ($key in $indexKeys) {
+        $parts = $key -split ":"
+        $numbers = New-Object Security.Cryptography.RSAParameters
+        $numbers.Modulus = [Convert]::FromBase64String($parts[0])
+        $numbers.Exponent = [Convert]::FromBase64String($parts[1])
+        $rsa = if ($onLinux) { [Security.Cryptography.RSA]::Create() } else { New-Object Security.Cryptography.RSACng }
+        try {
+            $rsa.ImportParameters($numbers)
+            if ($rsa.VerifyData($signed, $signature, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)) { return $true }
+        } finally { $rsa.Dispose() }
+    }
+    return $false
 }
 
 # Downloads an entry of the index ($folder: where installs of its kind go) and checks its SHA-256. Returns the file; Remove-Package deletes it
@@ -380,17 +426,128 @@ if ($Command -eq "removelanguage") {
     Write-Output "removed`t$file"
     exit 0
 }
+# Programs that run from inside a folder
+function Running-From([string]$folder) {
+    return @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $p = $null; try { $p = $_.Path } catch {}
+        $p -and $p.StartsWith($folder + $sep, [StringComparison]::OrdinalIgnoreCase) })
+}
+# The version a tool had before its last update, for [Go Back]: one per tool, in a folder the search for tools doesn't look into
+function Previous-Folder([string]$name) { return Join-Path (Join-Path $Root ".previous") $name }
+function Remove-Previous([string]$name) {
+    $previous = Previous-Folder $name
+    if (Test-Path -LiteralPath $previous) { Remove-Item -LiteralPath $previous -Recurse -Force -ErrorAction SilentlyContinue }
+    $folder = Split-Path $previous -Parent
+    if ((Test-Path -LiteralPath $folder) -and -not (Get-ChildItem -LiteralPath $folder -Force)) { Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue }
+}
+function Tool-Version([string]$folder) {
+    foreach ($line in @(Get-Content -LiteralPath (Join-Path $folder "mealkit-tool.txt") -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+        if ($line -match '^\s*version\s+(\S+)') { return $Matches[1] }
+    }
+    return ""
+}
+if ($Command -eq "toolback") {
+    if (-not $Name -or -not $Root) { Fail "toolback needs -Name and -Root" }
+    Check-Folder-Name $Name
+    $target = Join-Path $Root $Name
+    $previous = Previous-Folder $Name
+    if (-not (Test-Path (Join-Path $previous "mealkit-tool.txt"))) { Fail "There is no earlier version of $Name on this PC." }
+    if (Running-From $target) { Fail "Close $Name first: it is running." }
+    $aside = Join-Path $Root ".old-$Name"
+    if (Test-Path -LiteralPath $aside) { Remove-Item -LiteralPath $aside -Recurse -Force }
+    Commit
+    if (Test-Path -LiteralPath $target) { [IO.Directory]::Move($target, $aside) }
+    try { [IO.Directory]::Move($previous, $target) }
+    catch { if (Test-Path -LiteralPath $aside) { [IO.Directory]::Move($aside, $target) }; Fail "Could not go back: $($_.Exception.Message)" }
+    if (Test-Path -LiteralPath $aside) { [IO.Directory]::Move($aside, $previous) }
+    try { Write-Tool-Entry $Name $target } catch { Write-Host "[MealKit] No .desktop entry for ${Name}: $($_.Exception.Message)" }
+    Write-Output "installed`t$target"
+    exit 0
+}
+if ($Command -eq "removeengine") {
+    if (-not $Version -or -not $Root) { Fail "removeengine needs -Version and -Root" }
+    Check-Folder-Name $Version
+    $target = Join-Path $Root $Version
+    if (-not (Test-Path (Join-Path $target "INSTALLED"))) { Fail "$target is not an engine MkManager installed." }
+    if (Running-From $target) { Fail "Close MkEditor first: it runs from this engine." }
+    Commit
+    # Out of the way in one step: an engine that is half deleted must not look like one
+    $aside = Join-Path $Root ".removing-$Version"
+    if (Test-Path -LiteralPath $aside) { Remove-Item -LiteralPath $aside -Recurse -Force }
+    try { [IO.Directory]::Move($target, $aside) } catch { Fail "Could not remove ${target}: $($_.Exception.Message)" }
+    if ($onLinux) {
+        $entry = Join-Path (Applications-Folder) "mealkit-mkeditor.desktop"
+        if ((Test-Path $entry) -and [IO.File]::ReadAllText($entry).Contains($target + $sep)) { Remove-Item -LiteralPath $entry -Force; Refresh-Desktop-Database }
+    }
+    Remove-Item -LiteralPath $aside -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $aside) { Write-Host "[MealKit] Some files of it could not be deleted: $aside" }
+    Write-Output "removed`t$target"
+    exit 0
+}
+if ($Command -eq "notes") {
+    if (-not $From -or -not $Out) { Fail "notes needs -From and -Out" }
+    New-Item -ItemType Directory -Force (Split-Path -Parent $Out) | Out-Null
+    $part = "$Out.part"
+    try { Fetch $From $part } catch { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue; Fail "Could not read the release notes: $($_.Exception.Message)" }
+    Move-Item -LiteralPath $part -Destination $Out -Force
+    Write-Output "notes`t$Out"
+    exit 0
+}
+if ($Command -eq "archive") {
+    if (-not $From -or -not $Out) { Fail "archive needs -From and -Out" }
+    if (-not (Test-Path (Join-Path $From "mealkit.project"))) { Fail "$From has no mealkit.project" }
+    if (Test-Path -LiteralPath $Out) { Fail "$Out already exists." }
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $base = (Get-Item -LiteralPath $From -Force).FullName.TrimEnd("\", "/")
+    $top = Split-Path $base -Leaf
+    # Links are left out: one that leads out of the project would pack another folder, one that leads up would never end
+    $files = New-Object Collections.Generic.List[IO.FileInfo]
+    $folders = New-Object Collections.Generic.Stack[IO.DirectoryInfo]
+    $folders.Push((New-Object IO.DirectoryInfo $base))
+    [long]$total = 0
+    while ($folders.Count) {
+        $folder = $folders.Pop()
+        Stop-If-Asked
+        foreach ($item in $folder.GetFileSystemInfos()) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Write-Host "[MealKit] Left out (a link): $($item.FullName)"; continue }
+            if ($item -is [IO.DirectoryInfo]) {
+                if ($folder.FullName -eq $base -and $item.Name -in @("build", "export", ".upgrade_backup")) { continue }
+                $folders.Push($item)
+            } else { $files.Add($item); $total += $item.Length }
+        }
+    }
+    New-Item -ItemType Directory -Force (Split-Path -Parent $Out) | Out-Null
+    $part = "$Out.part"
+    $whole = $false
+    try {
+        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
+        $archive = [IO.Compression.ZipFile]::Open($part, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            [long]$done = 0
+            foreach ($file in $files) {
+                Stop-If-Asked
+                $entryName = "$top/" + $file.FullName.Substring($base.Length + 1).Replace("\", "/")
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $entryName, [IO.Compression.CompressionLevel]::Optimal)
+                $done += $file.Length
+                Report $done $total "Packing"
+            }
+        } finally { $archive.Dispose() }
+        [IO.File]::Move($part, $Out)
+        $whole = $true
+    } catch { Fail "Could not pack ${From}: $($_.Exception.Message)" }
+    finally { if (-not $whole) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue } }
+    Write-Output "archived`t$Out"
+    exit 0
+}
 if ($Command -eq "removetool") {
     if (-not $Name -or -not $Root) { Fail "removetool needs -Name and -Root" }
     Check-Folder-Name $Name
     $target = Join-Path $Root $Name
     if (-not (Test-Path (Join-Path $target "mealkit-tool.txt"))) { Fail "$target is not an installed tool." }
-    $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        $p = $null; try { $p = $_.Path } catch {}
-        $p -and $p.StartsWith($target + $sep, [StringComparison]::OrdinalIgnoreCase) })
-    if ($running.Count) { Fail ("Close {0} first: it is running." -f $Name) }
+    if (Running-From $target) { Fail ("Close {0} first: it is running." -f $Name) }
     try { Remove-Item -LiteralPath $target -Recurse -Force }
     catch { Fail "Could not remove ${target}: $($_.Exception.Message)" }
+    Remove-Previous $Name
     Remove-Tool-Entry $Name
     Write-Output "removed`t$target"
     exit 0
@@ -422,8 +579,189 @@ function Find-Git {
     if ($known -and (Test-Path $known)) { return $known }
     return ""
 }
+# Linux: this system's command for the compiler, build tools, X11 headers (the game's window) and git; empty for a package manager not known here
+function Package-Command {
+    if (Get-Command apt-get -ErrorAction SilentlyContinue) {
+        return @("apt-get", "install", "-y", "build-essential", "clang", "cmake", "ninja-build", "git", "git-lfs", "libx11-dev", "libxext-dev", "libxi-dev", "libxrandr-dev")
+    }
+    if (Get-Command dnf -ErrorAction SilentlyContinue) {
+        return @("dnf", "install", "-y", "gcc-c++", "clang", "cmake", "ninja-build", "git", "git-lfs", "libX11-devel", "libXext-devel", "libXi-devel", "libXrandr-devel")
+    }
+    if (Get-Command pacman -ErrorAction SilentlyContinue) {
+        return @("pacman", "-S", "--needed", "--noconfirm", "base-devel", "clang", "cmake", "ninja", "git", "git-lfs", "libx11", "libxext", "libxi", "libxrandr")
+    }
+    if (Get-Command zypper -ErrorAction SilentlyContinue) {
+        return @("zypper", "--non-interactive", "install", "gcc-c++", "clang", "cmake", "ninja", "git", "git-lfs", "libX11-devel", "libXext-devel", "libXi-devel", "libXrandr-devel")
+    }
+    return @()
+}
+# Where the engine's build.ps1 and its toolchain files look for what isn't a package of the system
+function Tools-Folder { return Join-Path $HOME ".local/share/MealKit/tools" }
+function Emsdk-Folder { if ($env:EMSDK) { return $env:EMSDK } return Join-Path (Tools-Folder) "emsdk" }
+function Android-Folder { if ($env:ANDROID_HOME) { return $env:ANDROID_HOME } return Join-Path (Tools-Folder) "android-sdk" }
+function Jdk-Folder { if ($env:JAVA_HOME) { return $env:JAVA_HOME } return Join-Path (Tools-Folder) "jdk" }
+# What each export of another system lacks, by the rules of the engine's build.ps1, cmake/AndroidApk.cmake and cmake/toolchains/
+function Missing-Web {
+    if (-not (Test-Path (Join-Path (Emsdk-Folder) "upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake"))) { "Emscripten" }
+}
+function Missing-Android {
+    $sdk = Android-Folder
+    $ndk = if ($env:ANDROID_NDK_HOME) { @($env:ANDROID_NDK_HOME) } else { @(Get-ChildItem (Join-Path $sdk "ndk") -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
+    if (-not ($ndk | Where-Object { Test-Path (Join-Path $_ "build/cmake/android.toolchain.cmake") })) { "NDK" }
+    elseif ($env:ANDROID_NDK_HOME) { $sdk = [IO.Path]::GetFullPath((Join-Path $env:ANDROID_NDK_HOME "../..")) } # the engine takes the SDK the NDK is in
+    if (-not (Test-Path (Join-Path $sdk "build-tools/*/aapt2"))) { "build-tools" }
+    if (-not (Test-Path (Join-Path $sdk "platforms/android-*/android.jar"))) { "platform" }
+    if (-not (Test-Path (Join-Path (Jdk-Folder) "bin/javac"))) { "JDK" }
+}
+function Missing-Windows {
+    foreach ($tool in @("clang-cl", "lld-link", "llvm-lib", "llvm-rc", "llvm-mt", "llvm-ml")) {
+        if (-not (Get-Command $tool -ErrorAction SilentlyContinue) -and -not (Test-Path "/usr/lib/llvm-*/bin/$tool")) { $tool }
+    }
+    $sdk = if ($env:MEALKIT_XWIN) { $env:MEALKIT_XWIN } else { Join-Path (Tools-Folder) "xwin/sdk" }
+    if (-not (Test-Path (Join-Path $sdk "crt/include"))) { "Windows SDK (xwin)" }
+}
+# Runs a program with its output going on to ours; a failure ends the script
+function Run([string]$what, [string[]]$command) {
+    $rest = @($command | Select-Object -Skip 1)
+    & $command[0] @rest 2>&1 | ForEach-Object { Write-Host $_ }
+    if ($LASTEXITCODE -ne 0) { Fail "$what failed (exit code $LASTEXITCODE)" }
+}
+# A package of the Android SDK by Google's list: the newest stable one whose path is <kind>;<version>, checked and unpacked as <sdk>/<kind>/<version>
+function Install-Android-Package([xml]$list, [string]$kind, [string]$sdk) {
+    $best = $null; $bestVersion = $null
+    foreach ($package in $list.DocumentElement.SelectNodes("*[local-name()='remotePackage']")) {
+        $path = $package.GetAttribute("path")
+        if ($path -notmatch "^$kind;(?:android-)?(\d+(?:\.\d+)*)$") { continue } # previews are named another way ("-rc1", "android-Baklava")
+        $version = [version]$(if ($Matches[1].Contains(".")) { $Matches[1] } else { "$($Matches[1]).0" })
+        $channel = $package.SelectSingleNode("*[local-name()='channelRef']")
+        if ($channel -and $channel.GetAttribute("ref") -ne "channel-0") { continue }
+        $archive = $null
+        foreach ($a in $package.SelectNodes(".//*[local-name()='archive']")) {
+            $os = $a.SelectSingleNode("*[local-name()='host-os']")
+            if (-not $os -or $os.InnerText -eq "linux") { $archive = $a; break }
+        }
+        if ($archive -and ($null -eq $bestVersion -or $version -gt $bestVersion)) { $bestVersion = $version; $best = @{ path = $path; archive = $archive } }
+    }
+    if (-not $best) { Fail "Google's package list has no $kind for Linux." }
+    $complete = $best.archive.SelectSingleNode("*[local-name()='complete']")
+    $url = $complete.SelectSingleNode("*[local-name()='url']").InnerText
+    $size = [long]$complete.SelectSingleNode("*[local-name()='size']").InnerText
+    $sha1 = $complete.SelectSingleNode("*[local-name()='checksum']").InnerText.Trim().ToLower()
+    if ($sha1 -notmatch '^[0-9a-f]{40}$' -or $url -notmatch '^[A-Za-z0-9._-]+$') { Fail "Google's package list can't be read: $($best.path)" }
+    $name = ($best.path -split ";")[1]
+    $target = Join-Path (Join-Path $sdk $kind) $name
+    if (Test-Path -LiteralPath $target) { return }
+    Write-Host "[MealKit] Downloading $($best.path) ($([math]::Round($size / 1MB)) MB)"
+    $downloads = Join-Path $sdk ".downloads"
+    New-Item -ItemType Directory -Force $downloads | Out-Null
+    $part = Join-Path $downloads "$sha1.part"
+    try { Continue-Download "$androidRepository/$url" $part $size } catch { Fail "Download failed: $($_.Exception.Message)" }
+    Stop-If-Asked
+    $sha = [Security.Cryptography.SHA1]::Create() # the only checksum Google's list has
+    $stream = [IO.File]::OpenRead($part)
+    try { $hash = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace "-", "").ToLower() } finally { $stream.Dispose() }
+    if ($hash -ne $sha1) { Remove-Item -LiteralPath $part -Force; Fail "The download of $($best.path) is broken (SHA-1 $hash). Try again." }
+    $staging = Join-Path $sdk ".installing"
+    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+    New-Item -ItemType Directory -Force $staging | Out-Null
+    Run "unzip" @("unzip", "-q", $part, "-d", $staging) # not .NET: the NDK's compilers are links, which it writes as text files
+    $inside = @(Get-ChildItem -LiteralPath $staging -Directory -Force)
+    if ($inside.Count -ne 1) { Fail "$($best.path) isn't packed as expected." }
+    New-Item -ItemType Directory -Force (Split-Path $target -Parent) | Out-Null
+    [IO.Directory]::Move($inside[0].FullName, $target)
+    Remove-Item -LiteralPath $staging -Recurse -Force
+    Remove-Item -LiteralPath $part -Force
+}
+if ($Command -eq "setup" -and $onLinux) {
+    switch ($Name) {
+        { $_ -in @("git", "compiler") } {
+            $packages = Package-Command
+            if (-not $packages) { Fail "This system's package manager isn't known here. Install a C++ compiler (clang), CMake, Ninja, git, git-lfs and the X11 headers with it." }
+            if ((& id -u) -ne "0") {
+                if (-not (Get-Command pkexec -ErrorAction SilentlyContinue)) { Fail "Run this in a terminal: sudo $($packages -join ' ')" }
+                $packages = @("pkexec") + $packages # asks for the password in a window of the desktop
+            }
+            Run ($packages -join " ") $packages
+        }
+        "web" {
+            if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "git is needed first." }
+            if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) { Fail "python3 is needed first." }
+            $folder = Emsdk-Folder
+            $source = if ($env:MEALKIT_EMSDK_SOURCE) { $env:MEALKIT_EMSDK_SOURCE } else { "https://github.com/emscripten-core/emsdk.git" } # tests
+            if (Test-Path (Join-Path $folder "emsdk.py")) {
+                if (Test-Path (Join-Path $folder ".git")) { Run "git pull" @("git", "-C", $folder, "pull", "--ff-only", "--quiet") }
+            } else {
+                if ((Test-Path $folder) -and (Get-ChildItem -LiteralPath $folder -Force)) { Fail "$folder is there and isn't Emscripten's SDK." }
+                New-Item -ItemType Directory -Force (Split-Path $folder -Parent) | Out-Null
+                Run "git clone" @("git", "clone", "--depth", "1", "--quiet", $source, $folder)
+            }
+            Run "emsdk install" @("python3", (Join-Path $folder "emsdk.py"), "install", "latest")
+            Run "emsdk activate" @("python3", (Join-Path $folder "emsdk.py"), "activate", "latest")
+            if (Missing-Web) { Fail "Emscripten was installed, but $folder has no CMake files." }
+        }
+        "android" {
+            if (-not $AcceptLicense) { Fail "The Android SDK has a license to agree to first: https://developer.android.com/studio/terms (-AcceptLicense)" }
+            if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { Fail "unzip is needed first." }
+            $androidRepository = if ($env:MEALKIT_ANDROID_REPOSITORY) { $env:MEALKIT_ANDROID_REPOSITORY } else { "https://dl.google.com/android/repository" } # tests
+            $missing = @(Missing-Android)
+            $sdk = Android-Folder
+            if ($missing | Where-Object { $_ -ne "JDK" }) {
+                New-Item -ItemType Directory -Force $sdk | Out-Null
+                $listFile = Join-Path $sdk ".packages.xml"
+                try { Fetch "$androidRepository/repository2-3.xml" $listFile } catch { Fail "Could not read Google's package list: $($_.Exception.Message)" }
+                $list = New-Object Xml.XmlDocument
+                $list.Load($listFile)
+                if ("NDK" -in $missing) { Install-Android-Package $list "ndk" $sdk }
+                if ("build-tools" -in $missing) { Install-Android-Package $list "build-tools" $sdk }
+                if ("platform" -in $missing) { Install-Android-Package $list "platforms" $sdk }
+                Remove-Item -LiteralPath $listFile -Force
+                $downloads = Join-Path $sdk ".downloads"
+                if ((Test-Path $downloads) -and -not (Get-ChildItem -LiteralPath $downloads -Force)) { Remove-Item -LiteralPath $downloads -Force }
+            }
+            if ("JDK" -in $missing) {
+                if ($env:JAVA_HOME) { Fail "JAVA_HOME is $env:JAVA_HOME, which has no javac. Install a JDK there, or start without JAVA_HOME." }
+                # Eclipse Temurin: one archive, its checksum beside it, nothing to install in the system
+                $jdkReleases = if ($env:MEALKIT_JDK_SOURCE) { $env:MEALKIT_JDK_SOURCE } else { "https://github.com/adoptium/temurin21-binaries/releases" } # tests
+                $folder = Jdk-Folder
+                $part = "$folder.part"
+                New-Item -ItemType Directory -Force (Split-Path $folder -Parent) | Out-Null
+                Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+                try {
+                    $latest = (Invoke-WebRequest -Uri "$jdkReleases/latest" -UseBasicParsing).BaseResponse.RequestMessage.RequestUri.AbsoluteUri # /releases/latest leads to /releases/tag/<tag>
+                    $tag = [Uri]::UnescapeDataString(($latest -split "/")[-1]) # "jdk-21.0.5+11"
+                    if ($tag -notmatch '^jdk-(21[0-9.]*)\+([0-9]+(?:\.[0-9]+)*)$') { throw "no version in $latest" }
+                    $file = "OpenJDK21U-jdk_x64_linux_hotspot_$($Matches[1])_$($Matches[2]).tar.gz"
+                    $address = "$jdkReleases/download/$([Uri]::EscapeDataString($tag))/$file"
+                    $sumFile = "$part.sum"
+                    Fetch "$address.sha256.txt" $sumFile
+                    $sum = ([IO.File]::ReadAllText($sumFile).Trim() -split "\s+")[0].ToLower()
+                    Remove-Item -LiteralPath $sumFile -Force
+                    Write-Host "[MealKit] Downloading a JDK (Eclipse Temurin $($Matches[1]))"
+                    Continue-Download $address $part 0
+                } catch { Fail "Download failed: $($_.Exception.Message)" }
+                Stop-If-Asked
+                if ((Get-Sha256 $part) -ne $sum) { Remove-Item -LiteralPath $part -Force; Fail "The download of the JDK is broken. Try again." }
+                $staging = "$folder.installing"
+                if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+                New-Item -ItemType Directory -Force $staging | Out-Null
+                Run "tar" @("tar", "-xzf", $part, "-C", $staging, "--strip-components=1")
+                if (-not (Test-Path (Join-Path $staging "bin/javac"))) { Fail "The download has no javac: not a JDK." }
+                if (Test-Path -LiteralPath $folder) {
+                    if (Get-ChildItem -LiteralPath $folder -Force) { Fail "$folder is there and has no javac." }
+                    Remove-Item -LiteralPath $folder -Force
+                }
+                [IO.Directory]::Move($staging, $folder)
+                Remove-Item -LiteralPath $part -Force
+            }
+            $left = @(Missing-Android)
+            if ($left) { Fail "Still missing for Android: $($left -join ', ')" }
+        }
+        default { Fail "setup needs -Name git, compiler, web or android" }
+    }
+    Write-Output "installed`t$Name"
+    exit 0
+}
 if ($Command -eq "setup") {
-    if ($onLinux) { Fail "Run this in a terminal: sudo apt install build-essential cmake ninja-build git git-lfs" }
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Fail "winget isn't available. Install App Installer from the Microsoft Store, or install $Name by hand." }
     $wingetArgs = switch ($Name) {
         "git" { @("install", "--id", "Git.Git", "-e") }
@@ -506,18 +844,23 @@ if ($Command -eq "login") {
 }
 if ($Command -eq "check" -and $onLinux) {
     # The editor builds with a C++ compiler, CMake and Ninja; shaders compile for Vulkan with the DXC the engine fetches, nothing to check here
-    $missing = @("cmake", "ninja") | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }
-    $cxx = @("clang++", "g++") | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
-    if (-not $cxx) { $missing = @($missing) + "clang++ or g++" }
+    $missing = @(@("cmake", "ninja") | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+    $wanted = if ($env:CXX) { $env:CXX } else { "clang++" } # what the engine's build.ps1 compiles with
+    $cxx = if (Get-Command $wanted -ErrorAction SilentlyContinue) { $wanted } else { "" }
+    if (-not $cxx) { $missing += $wanted }
     Write-Output ("compiler`t{0}`t{1}" -f $(if ($missing) { "missing" } else { "ok" }), $(if ($missing) { "missing: " + ($missing -join ", ") } else { $cxx }))
     $gitPath = Find-Git
-    if ($gitPath) { $missing = $missing } else { }
     Write-Output "git`t$(if ($gitPath) { 'ok' } else { 'missing' })`t$gitPath"
     $lfs = Find-Lfs $gitPath
     Write-Output "lfs`t$(if ($lfs) { 'ok' } else { 'missing' })`t$lfs"
     $account = Find-GitHubAccount
     Write-Output "github`t$(if ($account) { 'ok' } else { 'none' })`t$account"
     Write-Output "dxc`tok`tnot needed on Linux"
+    $packages = Package-Command
+    Write-Output "packages`t$(if ($packages) { 'ok' } else { 'none' })`t$($packages -join ' ')"
+    foreach ($export in @(@("web", @(Missing-Web)), @("android", @(Missing-Android)), @("windows", @(Missing-Windows)))) {
+        Write-Output "$($export[0])`t$(if ($export[1]) { 'missing' } else { 'ok' })`t$($export[1] -join ', ')"
+    }
     exit 0
 }
 if ($Command -eq "check") {
@@ -562,14 +905,27 @@ try {
     $indexFile = Join-Path $temp "index.json"
     try { Fetch $Index $indexFile } catch { Fail "Could not read the release index $Index`: $($_.Exception.Message)" }
     $data = Get-Content $indexFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($indexKeys.Count -and $Index -eq $publishedIndex -and -not (Test-Index-Signature $indexFile)) {
+        Fail "The release index isn't signed by MealKit. Nothing was installed. Try again later; if it stays like this, report it."
+    }
     if ($data.format -ne 1) { Fail "Release index format $($data.format) is newer than this Manager knows (1). Update MkManager." }
-    $engines = @($data.engines)
-
-    $mgr = @($data.manager) | Where-Object { $_ -and (PlatformOf $_) -eq $platform } | Select-Object -First 1 # one entry, or one per platform
+    # Entries of this platform, the preview channel's after the others, with their channel
+    function Entries([string]$kind) {
+        foreach ($channel in @("", "preview")) {
+            $list = if ($channel) { if ($data.preview) { $data.preview.$kind } } else { $data.$kind } # "manager" is one entry, or one per platform
+            foreach ($e in @($list)) {
+                if ($e -and (PlatformOf $e) -eq $platform) { $e | Add-Member -NotePropertyName channel -NotePropertyValue $channel -Force; $e }
+            }
+        }
+    }
+    function Newest($entries) { return $entries | Where-Object { $Preview -or -not $_.channel } | Sort-Object { [version]$_.version } -Descending | Select-Object -First 1 }
+    $engines = @(Entries "engines")
+    $managers = @(Entries "manager")
+    $mgr = Newest $managers
     if ($Command -eq "tool") {
         if (-not $Name -or -not $Root) { Fail "tool needs -Name and -Root" }
         Check-Folder-Name $Name
-        $entry = @($data.tools) | Where-Object { $_ -and $_.name -eq $Name -and (PlatformOf $_) -eq $platform } | Select-Object -First 1
+        $entry = Newest @(Entries "tools" | Where-Object { $_.name -eq $Name })
         if (-not $entry) { Fail "Tool $Name is not in the release index for $platform." }
         $target = Join-Path $Root $Name
         # Applied only once the tool and the editor are closed (engine docs/DECISIONS.md "How the Manager installs"): files in use can't be replaced
@@ -589,7 +945,18 @@ try {
         if (Test-Path $target) { Rename-Item $target (Split-Path $old -Leaf) }
         try { Rename-Item $staging $Name }
         catch { if (Test-Path $old) { Rename-Item $old $Name }; Fail "Could not put $Name in place: $($_.Exception.Message)" }
-        if (Test-Path $old) { Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue }
+        # The version before stays on this PC for [Go Back] (toolback). The same version again keeps the one that is there
+        if (Test-Path $old) {
+            if ((Tool-Version $old) -ne (Tool-Version $target)) {
+                try {
+                    Remove-Previous $Name
+                    $previous = Previous-Folder $Name
+                    New-Item -ItemType Directory -Force (Split-Path $previous -Parent) | Out-Null
+                    [IO.Directory]::Move($old, $previous)
+                } catch { Write-Host "[MealKit] The version before was not kept: $($_.Exception.Message)" }
+            }
+            if (Test-Path $old) { Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue }
+        }
         Remove-Package $zip
         try { Write-Tool-Entry $Name $target } catch { Write-Host "[MealKit] No .desktop entry for ${Name}: $($_.Exception.Message)" }
         Write-Output "installed`t$target"
@@ -636,20 +1003,21 @@ try {
     }
 
     if ($Command -eq "list") {
-        if ($mgr -and (PlatformOf $mgr) -eq $platform) { Write-Output ("manager`t{0}`t{1}`t{2}`t{3}`t{4}" -f $mgr.version, $mgr.size, $mgr.url, $mgr.sha256, (PlatformOf $mgr)) }
-        foreach ($t in @($data.tools)) {
-            if ($t -and (PlatformOf $t) -eq $platform) { Write-Output ("tool`t{0}`t{1}`t{2}`t{3}`t{4}`t{5}`t{6}`t{7}`t{8}`t{9}" -f $t.name, $t.version, $t.size, $t.url, $t.sha256, $t.protocol, (@($t.engines) -join ","), ("" + $t.summary), ("" + $t.icon), (PlatformOf $t)) }
+        $line = { param($values) ($values | ForEach-Object { ("" + $_) -replace "[`t`r`n]", " " }) -join "`t" }
+        foreach ($m in $managers) { Write-Output (& $line @("manager", $m.version, $m.size, $m.url, $m.sha256, $platform, $m.notes, $m.channel)) }
+        foreach ($t in @(Entries "tools")) {
+            Write-Output (& $line @("tool", $t.name, $t.version, $t.size, $t.url, $t.sha256, $t.protocol, (@($t.engines) -join ","), $t.summary, $t.icon, $platform, $t.notes, $t.channel))
         }
         foreach ($l in @($data.languages)) {
-            if ($l -and $l.code) { Write-Output ("language`t{0}`t{1}`t{2}`t{3}`t{4}`t{5}" -f $l.code, $l.name, $l.version, $l.size, $l.url, $l.sha256) }
+            if ($l -and $l.code) { Write-Output (& $line @("language", $l.code, $l.name, $l.version, $l.size, $l.url, $l.sha256)) }
         }
-        foreach ($e in $engines) { if ((PlatformOf $e) -eq $platform) { Write-Output ("engine`t{0}`t{1}`t{2}`t{3}`t{4}" -f $e.version, $e.size, $e.url, $e.sha256, (PlatformOf $e)) } }
+        foreach ($e in $engines) { Write-Output (& $line @("engine", $e.version, $e.size, $e.url, $e.sha256, $platform, $e.notes, $e.channel)) }
         exit 0
     }
 
     if (-not $Version -or -not $Root) { Fail "engine needs -Version and -Root" }
     Check-Folder-Name $Version
-    $entry = $engines | Where-Object { $_.version -eq $Version -and (PlatformOf $_) -eq $platform } | Select-Object -First 1
+    $entry = $engines | Where-Object { $_.version -eq $Version } | Select-Object -First 1
     if (-not $entry) { Fail "Engine $Version is not in the release index for $platform." }
     $target = Join-Path $Root $Version
     if (Test-Path (Join-Path $target "VERSION")) {

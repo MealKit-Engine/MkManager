@@ -5,38 +5,16 @@
 #include "Get.h"
 
 namespace mkmanager {
-namespace {
-
-std::string managerExe() {
-    const char* base = SDL_GetBasePath();
-    return pathJoin(base ? base : "", std::string("MkManager") + kExeSuffix);
-}
-
-std::string trimmedCopy(const char* text) {
-    std::string out = text;
-    while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) out.pop_back();
-    size_t start = 0;
-    while (start < out.size() && std::isspace(static_cast<unsigned char>(out[start]))) ++start;
-    return out.substr(start);
-}
-
-std::string folderName(const std::string& directory) {
-    std::string name = directory;
-    while (!name.empty() && (name.back() == '/' || name.back() == '\\')) name.pop_back();
-    const size_t slash = name.find_last_of("/\\");
-    return slash == std::string::npos ? name : name.substr(slash + 1);
-}
-
-} // namespace
-
 bool App::isGitProject(const std::string& directory) {
     auto found = m_gitFolders.find(directory);
     if (found != m_gitFolders.end()) return found->second;
     return m_gitFolders[directory] = mkcontract::pathExists(pathJoin(directory, ".git"));
 }
 
-void App::startSetup(const char* what) {
-    if (!startJob(jobSpec(trf("Installing %s", what), powershellArgs(installerScript(), {"setup", "-Name", what})))) return;
+void App::startSetup(const char* what, bool acceptLicense) {
+    std::vector<std::string> args = {"setup", "-Name", what};
+    if (acceptLicense) args.push_back("-AcceptLicense");
+    if (!startJob(jobSpec(trf("Installing %s", what), powershellArgs(installerScript(), args)))) return;
     m_jobSetup = true;
     setStatus(trf("Installing %s...", what), false);
 }

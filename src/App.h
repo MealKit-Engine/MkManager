@@ -3,20 +3,26 @@
 // MkManager screen: a launcher (docs/UX_REVIEW.md). A header with the Projects | Tools switch and the settings button (General, Engines),
 // the page below it, and a status strip only while a job runs or after one failed. Window/fonts/loop are in main.cpp.
 #include "Catalog.h"
+#include "DiskUse.h"
+#include "Exports.h"
+#include "GitState.h"
 #include "History.h"
 #include "Share.h"
 #include "Lfs.h"
 #include "Job.h"
+#include "Records.h"
 #include "Sync.h"
 
 #include <mkcontract/Modules.h>
 #include <mkkit/ProjectIcons.h>
 #include <mkkit/Shell.h>
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 
 struct SDL_Window;
 struct SDL_Renderer;
@@ -52,12 +58,14 @@ inline constexpr const char* kIconCancel = "\xEF\x8D\xA9";   // dismiss close, d
 inline constexpr const char* kIconEdit = "\xEF\x8F\x9D";     // edit edit, rename
 inline constexpr const char* kIconView = "\xEE\x97\xB2";        // eye show hidden items
 inline constexpr const char* kIconHide = "\xEE\x97\xB5";        // eye_off hide them again
+inline constexpr const char* kIconBack = "\xEF\x86\x84";        // arrow_reset an older version
 
 class App {
 public:
     bool iconFont = false; // module icons can be drawn (loadFonts merged an icon font)
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr; // project icons are textures on it
+    App();
     ~App();
     bool quitRequested = false; // after an update started the new Manager
     bool syncDesktopEntries = false; // true in interactive desktop runs: keeps Linux .desktop entries up to date
@@ -87,6 +95,9 @@ public:
         m_openSyncDialog = true;
     }
     void showJobs() { m_openJobs = true; }           // --jobs-dialog
+    // --change-engine-dialog, --duplicate-dialog, --archive-dialog, --tags-dialog, --size-dialog, --export-dialog <folder>
+    void showRowDialog(const std::string& name, const std::string& folder);
+    void focusGained(); // the window came to the front: what git has may have changed meanwhile
     void dropPath(const std::string& path) { m_drops.push_back(path); } // a folder or file dragged into the window (takeDrops)
     float uiScale() const { return static_cast<float>(m_uiScale) / 100.0f; }
     void showMods(const std::string& project) { m_askMods = project; } // --mods-dialog <project folder>: the Mods dialog (screen check)
@@ -108,6 +119,89 @@ private:
     void settingsPopup();
     void generalSettings();
     bool managerUpdateAvailable() const;
+
+    // Releases (AppReleases.cpp): what the index offers, with the previews only for people who asked for them (manager_settings.txt "previewReleases")
+    std::string m_releaseOutput; // of install.ps1 list, read again when the setting changes
+    bool m_previewReleases = false;
+    std::vector<Release> m_previewEngines; // the ones the lists leave out: a project made with one can still install it
+    void readReleases();
+    const Release* releaseFor(const Project& p) const;
+    bool m_showOlderEngines = false;
+    void releaseTable();
+    std::vector<std::string> withPreview(std::vector<std::string> args) const; // install.ps1's arguments
+    // Release notes: fetched once, then from the user folder
+    bool m_openNotes = false;
+    std::string m_notesTitle, m_notesAddress, m_notesError;
+    std::vector<NoteLine> m_notes;
+    void showNotes(const std::string& title, const std::string& address);
+    void notesDialog();
+    // Removing an engine the Manager installed, from the disk
+    std::string m_confirmEngineRemove;
+    void engineRemovePopup();
+    // Going back to a tool's version before: the one left isn't offered as an update again (manager_settings.txt "skippedTool.<name>")
+    std::map<std::string, std::string> m_skippedTools;
+    void goBack(const std::string& tool);
+    bool finishQuietJob(); // notes, module lists, what a change of engine would do: true when the finished job was one of them
+
+    // Which engine a project uses (AppEngineChange.cpp)
+    bool m_openEngineChange = false;
+    std::string m_changeProject;
+    std::string m_changeEngine;     // the picked engine's folder, blank while a release is picked
+    std::string m_changeRelease;    // the picked release's version, not installed yet
+    std::string m_changeChecked;    // the engine m_changes is about
+    std::vector<UpgradeChange> m_changes;
+    std::string m_changeError;
+    std::string m_changeAfterInstall; // project whose dialog opens again when the engine it picked is installed
+    void openEngineChange(const Project& p);
+    void engineChangeDialog();
+    void finishEngineChange(bool ok);
+
+    // Duplicate, archive, tags and size of a project (AppProjectTools.cpp)
+    ProjectRecords m_records;
+    std::string m_tagFilter; // the list shows only projects with this tag
+    std::string m_toolsProject; // the project the open dialog is about
+    bool m_openDuplicate = false, m_openArchive = false, m_openTags = false, m_openSize = false;
+    char m_copyName[64] = {};
+    char m_copyLocation[512] = {};
+    char m_archiveFile[512] = {};
+    bool m_archiveRemove = false;
+    char m_tagText[256] = {};
+    void openDuplicate(const Project& p);
+    void openArchive(const Project& p);
+    void openTags(const Project& p);
+    void openSize(const Project& p);
+    void duplicateDialog();
+    void archiveDialog();
+    void tagsDialog();
+    void sizeDialog();
+    void tagFilterRow();
+    bool matchesList(const Project& p) const; // the search field and the tag
+    long long lastOpened(const Project& p) const;
+    std::map<std::string, long long> m_opened; // by project folder, read once per reload
+    // Counted (and cleared) on a thread: a build folder has tens of thousands of files
+    std::thread m_sizeThread;
+    std::atomic<bool> m_sizeStop{false}, m_sizeBusy{false};
+    std::mutex m_sizeMutex;
+    DiskUse m_size;
+    std::string m_sizeError;
+    void startSize(bool clear);
+    void stopSize();
+
+    // Uncommitted and unsent work of the projects with a git repository, in their rows
+    GitWatch m_git;
+    double m_gitRead = -100.0;
+    void readGitStates();
+
+    // Build & Export (AppExport.cpp)
+    bool m_openExport = false;
+    std::string m_exportProject;
+    std::vector<BuildTarget> m_exportTargets;
+    int m_exportTarget = 0;
+    bool m_acceptAndroidLicense = false;
+    void openExport(const Project& p);
+    void exportDialog();
+    void startBuild(const std::string& project, const std::string& config);
+    std::string m_statusFolder; // what the last job made: the strip offers to show it
     // icon + label button of an occasional screen (TOOL_DESIGN section 1); primary = the page's one accent-filled button
     bool actionButton(const char* glyph, const std::string& label, bool primary = false, const char* tooltip = nullptr);
     float actionWidth(const char* glyph, const std::string& label) const; // what actionButton draws with: size rows by this
@@ -207,7 +301,7 @@ private:
     std::vector<const ToolRelease*> toolsForEngine(const std::string& version) const;
     void runScript(const std::string& label, const std::string& script, const std::vector<std::string>& args,
                    const std::string& addOnSuccess = {});
-    void pickFolder(int purpose, const std::string& project = {}); // 0 import project, 1 add engine, 2 new project location, 3 default location (settings),
+    void pickFolder(int purpose, const std::string& project = {}); // 9 where a duplicate goes, 10 where an archive goes, 0 import project, 1 add engine, 2 new project location, 3 default location (settings),
     //                                                         4 find a missing project (project = its listed folder), 5 move a project into a folder
     void takePickedFolder();
 
@@ -266,7 +360,7 @@ private:
     std::string m_pendingFavorite;
     bool m_pendingFavoriteOn = false;
     // Row actions (the row's buttons, Enter, double-click and the menu), run after the list is drawn
-    enum class RowAction { Open, Upgrade, InstallEngine, FindEngine, Locate, Sync, Locks, History, Share, BackToMain };
+    enum class RowAction { Open, ChangeEngine, InstallEngine, FindEngine, Locate, Sync, Locks, History, Share, BackToMain, Duplicate, Archive, Tags, Size, Export };
     std::string m_pendingAction;
     RowAction m_pendingKind = RowAction::Open;
     void requestRow(const std::string& folder, RowAction kind) {
@@ -350,7 +444,7 @@ private:
     void loginWaitDialog(); // while the browser sign-in runs: the one-time code and a button to the page
     std::string loginCodeFile() const;
     void startLogin();
-    void startSetup(const char* what); // "git" or "compiler": install.ps1 setup
+    void startSetup(const char* what, bool acceptLicense = false); // "git", "compiler", "web" or "android": install.ps1 setup
 
     void startGetGame(const std::string& address, const std::string& location);
     std::map<std::string, bool> m_gitFolders; // project folder -> has .git (read once per reload: the row's Sync button)
@@ -377,7 +471,10 @@ private:
     char m_newLocation[512] = {};
     char m_buildCache[512] = {};
     int m_newEngine = 0;
-    // Source modules to add to the new project (new_project.ps1 -Modules): the registry list of the chosen engine (module.ps1 search -Tsv), read in the background
+    // Source modules to add to the new project (new_project.ps1 -Modules): the registry list of an engine (module.ps1 search -Tsv), read in the background
+    std::map<std::string, mkcontract::ModuleList> m_moduleLists; // by engine folder
+    std::set<std::string> m_newModules;
+    void modulePicker(const Engine& engine, const std::string& sample, float width);
 
     // Folder picker dialog (returns from another thread)
     std::mutex m_pickMutex;

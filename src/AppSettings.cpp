@@ -132,6 +132,10 @@ void App::generalSettings() {
     // A newer Manager in the release index: applied only to the installed copy (a dev build in buildin is left alone)
     if (managerUpdateAvailable()) {
         ImGui::TextColored(theme::accent(), "%s", trf("MkManager %s is available.", m_managerRelease.version.c_str()).c_str());
+        if (!m_managerRelease.notes.empty()) {
+            ImGui::SameLine();
+            if (iconButton(kIconOutput, tr("What's New"), true, nullptr, tr("What's New"))) showNotes("MkManager " + m_managerRelease.version, m_managerRelease.notes);
+        }
         const char* base = SDL_GetBasePath();
         const std::string installed = mkcontract::joinPath(userDirectory(), "manager");
         if (base && sameDirectory(base, installed)) {
@@ -140,6 +144,15 @@ void App::generalSettings() {
             ImGui::EndDisabled();
         }
     }
+    if (checkbox(tr("Get preview versions"), &m_previewReleases)) {
+        writeSetting("previewReleases", m_previewReleases ? "on" : std::string());
+        readReleases();
+        writeAvailableToolsFile();
+    }
+    ImGui::SameLine();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("%s", tr("Versions of MkManager, the engine and the tools that are still being tried out."));
+    ImGui::PopTextWrapPos();
     ImGui::TextDisabled("%s", userDirectory().c_str());
     ImGui::SameLine();
     if (iconButton(kIconFolderOpen, tr("Show Folder"), true)) SDL_OpenURL(("file:///" + userDirectory()).c_str());
@@ -153,7 +166,7 @@ void App::generalSettings() {
 
 void App::updateManager() {
     startJob(jobSpec(tr("Manager update"),
-                     powershellArgs(installerScript(), {"update", "-Index", releaseIndex(), "-To", mkcontract::joinPath(userDirectory(), "manager")}),
+                     powershellArgs(installerScript(), withPreview({"update", "-Index", releaseIndex(), "-To", mkcontract::joinPath(userDirectory(), "manager")})),
                      mkkit::StopMode::Ask, "update"));
 }
 
@@ -239,6 +252,13 @@ void App::engineInstallPopup() {
         theme::FontScope font(theme::kBody, true);
         ImGui::TextUnformatted(trf("Install engine %s", m_engineToInstall.version.c_str()).c_str());
     }
+    if (!m_engineToInstall.notes.empty()) {
+        ImGui::SameLine();
+        if (iconButton(kIconOutput, tr("What's New"), true)) {
+            showNotes(trf("Engine %s", m_engineToInstall.version.c_str()), m_engineToInstall.notes);
+            notesDialog(); // over this window
+        }
+    }
     ImGui::TextDisabled("%s", tr("Tools for this engine can come along:"));
     ImGui::Spacing();
     double total = static_cast<double>(m_engineToInstall.size);
@@ -311,6 +331,7 @@ void App::openProject(const Project& project) {
         setStatus(trf("Cannot start the editor: %s", error.c_str()), true);
         return;
     }
+    m_records.setOpened(project.directory, static_cast<long long>(std::time(nullptr)));
     m_catalog.addRecent(project.directory); // the editor adds it too when opening, but this fixes the list order right away
     setStatus(trf("Opened %s", project.name.c_str()) + repointed, false);
     // The editor takes over from here: the Manager closes, unless a job of its own still runs
@@ -331,7 +352,7 @@ void App::pickFolder(int purpose, const std::string& project) {
         m_picked = "\x01"; // waiting
     }
     g_pickTarget = {&m_pickMutex, &m_picked};
-    const char* start = purpose == 2 || purpose == 3 ? m_newLocation : purpose == 6 ? m_getLocation : nullptr;
+    const char* start = purpose == 2 || purpose == 3 ? m_newLocation : purpose == 6 ? m_getLocation : purpose == 9 ? m_copyLocation : nullptr;
     std::string parent;
     if (purpose == 5) {
         parent = project.substr(0, project.find_last_of("\\/"));
@@ -385,6 +406,7 @@ void App::takePickedFolder() {
             return;
         }
         m_catalog.replaceProject(m_pickProject, p.directory);
+        m_records.moved(m_pickProject, p.directory);
         m_selected = p.directory;
         setStatus(trf("Found %s: %s", p.name.c_str(), p.directory.c_str()), false);
     } else if (purpose == 5) { // move into the picked folder, keeping the folder's own name
@@ -396,6 +418,13 @@ void App::takePickedFolder() {
     } else if (purpose == 7) { // [Mods...] > [Prepare Models...]: the mod folder to cook
         if (m_modCookTool.empty() || !startJob(jobSpec(trf("Prepare models in %s", picked.c_str()), {m_modCookTool, picked}))) return;
         setStatus(trf("Preparing models in %s...", picked.c_str()), false);
+        return;
+    } else if (purpose == 9) {
+        std::snprintf(m_copyLocation, sizeof(m_copyLocation), "%s", picked.c_str());
+        return;
+    } else if (purpose == 10) { // the archive keeps its file name
+        const std::string file = m_archiveFile;
+        std::snprintf(m_archiveFile, sizeof(m_archiveFile), "%s", pathJoin(picked, folderName(file)).c_str());
         return;
     } else if (purpose == 6) { // where [Get Game] puts the game
         std::snprintf(m_getLocation, sizeof(m_getLocation), "%s", picked.c_str());

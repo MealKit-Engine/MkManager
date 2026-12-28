@@ -4,7 +4,7 @@
 #   cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 #   cmake --install build --prefix "%LOCALAPPDATA%\MealKit\manager"   (the editor launches this when opened without a project)
 cmake_minimum_required(VERSION 3.25)
-project(MkManager VERSION 0.12.0 LANGUAGES C CXX)
+project(MkManager VERSION 0.13.0 LANGUAGES C CXX)
 
 # SDL3 (static, without tests/examples)
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
@@ -32,12 +32,12 @@ set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mkkit" CACHE PATH "MkKit 
 add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
 
 # Data layer (no window, used by tests)
-add_library(mkmanager_core STATIC src/Catalog.h src/Catalog.cpp src/DesktopEntries.h src/DesktopEntries.cpp src/Strings.h src/Sync.h src/Sync.cpp src/Lfs.h src/Lfs.cpp src/History.h src/History.cpp src/Share.h src/Share.cpp src/Get.h src/Get.cpp src/GitProgress.h src/GitProgress.cpp)
+add_library(mkmanager_core STATIC src/Catalog.h src/Catalog.cpp src/DesktopEntries.h src/DesktopEntries.cpp src/Strings.h src/Sync.h src/Sync.cpp src/Lfs.h src/Lfs.cpp src/History.h src/History.cpp src/Share.h src/Share.cpp src/Get.h src/Get.cpp src/GitProgress.h src/GitProgress.cpp src/Records.h src/Records.cpp src/GitState.h src/GitState.cpp src/DiskUse.h src/DiskUse.cpp src/Exports.h src/Exports.cpp)
 target_include_directories(mkmanager_core PUBLIC src)
 target_link_libraries(mkmanager_core PUBLIC mkcontract mkkit_strings mkkit_jobs)
 target_compile_features(mkmanager_core PUBLIC cxx_std_20)
 
-add_executable(MkManager WIN32 src/main.cpp src/App.h src/AppShared.h src/App.cpp src/AppProjects.cpp src/AppTools.cpp src/AppMods.cpp src/AppNewProject.cpp src/AppSettings.cpp src/Job.h src/Job.cpp src/Sync.h src/SyncGlue.h src/SyncGlue.cpp src/AppSync.cpp src/AppJobs.cpp src/ImageFile.h src/ImageFile.cpp)
+add_executable(MkManager WIN32 src/main.cpp src/App.h src/AppShared.h src/App.cpp src/AppProjects.cpp src/AppTools.cpp src/AppMods.cpp src/AppNewProject.cpp src/AppSettings.cpp src/Job.h src/Job.cpp src/Sync.h src/SyncGlue.h src/SyncGlue.cpp src/AppSync.cpp src/AppJobs.cpp src/AppReleases.cpp src/AppEngineChange.cpp src/AppProjectTools.cpp src/AppExport.cpp src/ImageFile.h src/ImageFile.cpp)
 target_link_libraries(MkManager PRIVATE mkmanager_core mkmanager_imgui mkkit_sdl_app SDL3::SDL3-static)
 target_compile_definitions(MkManager PRIVATE MKMANAGER_VERSION="${PROJECT_VERSION}")
 
@@ -71,10 +71,12 @@ add_test(NAME mkmanager_tests COMMAND mkmanager_tests)
 # install.ps1 with the PowerShell the Manager runs it with (macOS has no packages to install)
 if(WIN32)
     add_test(NAME mkmanager_install_test COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File ${CMAKE_CURRENT_SOURCE_DIR}/tests/install_test.ps1)
+    add_test(NAME mkmanager_install_versions_test COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File ${CMAKE_CURRENT_SOURCE_DIR}/tests/install_versions_test.ps1)
 elseif(NOT APPLE)
     find_program(MKMANAGER_PWSH pwsh)
     if(MKMANAGER_PWSH)
         add_test(NAME mkmanager_install_test COMMAND ${MKMANAGER_PWSH} -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tests/install_test.ps1)
+        add_test(NAME mkmanager_install_versions_test COMMAND ${MKMANAGER_PWSH} -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tests/install_versions_test.ps1)
     endif()
 endif()
 

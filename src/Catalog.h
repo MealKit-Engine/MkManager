@@ -71,8 +71,10 @@ struct Release {
     std::string sha256;
     unsigned long long size = 0;
     std::string platform = kDefaultPlatform; // "windows-x64" or "linux-x64"; the index leaves it out for Windows
+    std::string notes;                       // address of its release notes (Markdown), blank if it has none
+    bool preview = false;                    // in the index's preview part: only for people who asked for previews
 };
-// "engine<TAB>version<TAB>size<TAB>url<TAB>sha256[<TAB>platform]" lines; other lines are skipped. Entries of other platforms are dropped
+// "engine<TAB>version<TAB>size<TAB>url<TAB>sha256[<TAB>platform[<TAB>notes<TAB>channel]]" lines; other lines are skipped. Entries of other platforms are dropped
 std::vector<Release> parseReleaseList(const std::string& output);
 // A tool in the release index: its live protocol and the engine MINORs it works with (engine docs/DECISIONS.md "How the Manager installs")
 struct ToolRelease {
@@ -85,8 +87,10 @@ struct ToolRelease {
     std::vector<std::string> engines; // "0.9"
     std::string summary, icon;        // from the tool's manifest (optional)
     std::string platform = kDefaultPlatform;
+    std::string notes;
+    bool preview = false;
 };
-// "tool<TAB>name<TAB>version<TAB>size<TAB>url<TAB>sha256<TAB>protocol<TAB>engines[<TAB>summary<TAB>icon[<TAB>platform]]" lines (engines comma separated); other platforms dropped
+// "tool<TAB>name<TAB>version<TAB>size<TAB>url<TAB>sha256<TAB>protocol<TAB>engines[<TAB>summary<TAB>icon[<TAB>platform[<TAB>notes<TAB>channel]]]" lines (engines comma separated); other platforms dropped
 std::vector<ToolRelease> parseToolReleases(const std::string& output);
 // An editor language pack in the release index (engine tools\release_index.ps1 "languages"):
 // "language<TAB>code<TAB>name<TAB>version<TAB>size<TAB>url<TAB>sha256" lines; other lines are skipped. The same on every platform
@@ -146,8 +150,24 @@ std::string terminalCommand(const std::vector<std::string>& args);
 std::string mcpSetupCommand(const Tool& tool, const std::string& project);
 // The folder is inside this PC's temp folder (%TEMP%): throwaway and test projects the project list keeps out of the way
 bool isTempFolder(const std::string& directory);
-// The index's MkManager entry, "manager<TAB>version<TAB>size<TAB>url<TAB>sha256[<TAB>platform]" (version blank if none or for another platform)
-Release parseManagerRelease(const std::string& output);
+// The index's MkManager entry, "manager<TAB>version<TAB>size<TAB>url<TAB>sha256[<TAB>platform[<TAB>notes<TAB>channel]]" (version blank if none or for another
+// platform); the newest, preview ones only with preview
+Release parseManagerRelease(const std::string& output, bool preview = false);
+// The version of a tool that was here before the installed one (install.ps1 keeps it in <tools>/.previous/<name> for [Go back]), blank if none
+std::string previousToolVersion(const std::string& name, const std::string& toolsFolder = toolsRoot());
+// Came from the release index (install.ps1 engine writes INSTALLED), so it can be removed and installed again
+bool installedByManager(const Engine& engine);
+// Releases grouped by MINOR, newest first: the first of each group is what most people want, the others are older patches
+std::vector<std::vector<const Release*>> releasesByMinor(const std::vector<Release>& releases);
+// The heading and text blocks of release notes, for the window: Markdown without its marks
+struct NoteLine {
+    enum class Kind { Title, Heading, Bullet, Text, Space } kind = Kind::Text;
+    std::string text;
+    int indent = 0; // of a bullet
+};
+std::vector<NoteLine> parseNotes(const std::string& markdown);
+// Where a release's notes are kept once read: <user folder>\notes\<name of the file, and of the release its address names>.md
+std::string notesFile(const std::string& address);
 // Folder from the "installed<TAB><folder>" line of install.ps1 engine (blank if none)
 std::string installedFolder(const std::string& output);
 // Release index location: MEALKIT_RELEASE_INDEX (url or path; set to blank for none), else the published index of MealKit-Releases
@@ -169,6 +189,14 @@ struct Toolchain {
     std::string visualStudio;
     bool dxc = false; // the engine downloads DXC on the first build (cmake/Dxc.cmake)
     std::string dxcPath;
+    std::string installCommand; // Linux: this system's command that installs the compiler, build tools and git (blank: package manager not known)
+    // What exporting for another system lacks here ("NDK, JDK"); checked only on Linux, the only system those exports are built on
+    struct Export {
+        bool checked = false;
+        std::string missing;
+        bool ready() const { return checked && missing.empty(); }
+    };
+    Export web, android, windows;
 };
 Toolchain parseToolchain(const std::string& output);
 
