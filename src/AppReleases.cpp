@@ -14,6 +14,8 @@ void App::readReleases() {
     m_languageReleases = parseLanguageReleases(m_releaseOutput);
 }
 
+void App::showUpdated() { setStatus(trf("MkManager was updated to %s.", MKMANAGER_VERSION), false); }
+
 const Release* App::releaseFor(const Project& p) const {
     for (const Release& r : m_previewEngines) // made with a preview: it needs exactly that one
         if (r.version == p.engineVersion) return &r;

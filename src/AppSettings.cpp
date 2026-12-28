@@ -131,23 +131,41 @@ void App::generalSettings() {
     ImGui::TextUnformatted(trf("Version %s", MKMANAGER_VERSION).c_str());
     // A newer Manager in the release index: applied only to the installed copy (a dev build in buildin is left alone)
     if (managerUpdateAvailable()) {
-        ImGui::TextColored(theme::accent(), "%s", trf("MkManager %s is available.", m_managerRelease.version.c_str()).c_str());
+        ImGui::TextColored(theme::accent(), "%s", managerUpdateText().c_str());
         if (!m_managerRelease.notes.empty()) {
             ImGui::SameLine();
             if (iconButton(kIconOutput, tr("What's New"), true, nullptr, tr("What's New"))) showNotes("MkManager " + m_managerRelease.version, m_managerRelease.notes);
         }
-        const char* base = SDL_GetBasePath();
-        const std::string installed = mkcontract::joinPath(userDirectory(), "manager");
-        if (base && sameDirectory(base, installed)) {
+        if (!installedCopy()) {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("%s", tr("This copy doesn't update itself. If a package manager installed it, update it there."));
+            ImGui::PopTextWrapPos();
+        } else if (m_update.running()) {
+            const std::string progress = mkkit::progressText(m_update.progress());
+            ImGui::TextDisabled("%s  %s", tr("Downloading"), progress.c_str());
+        } else {
             ImGui::BeginDisabled(m_job.running());
-            if (actionButton(kIconSync, tr("Update and Restart"), true)) updateManager();
+            if (actionButton(kIconSync, managerUpdateReady() ? tr("Restart Now") : tr("Update and Restart"), true)) updateManager();
             ImGui::EndDisabled();
         }
+    }
+    if (installedCopy()) {
+        bool automatic = updateChoice().automatic;
+        if (checkbox(tr("Update MkManager automatically"), &automatic)) {
+            writeSetting("autoUpdate", automatic ? std::string() : "off");
+            if (automatic) stageUpdate();
+            else m_update.stop();
+        }
+        ImGui::SameLine();
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", tr("Downloads a new version in the background. The next start switches to it."));
+        ImGui::PopTextWrapPos();
     }
     if (checkbox(tr("Get preview versions"), &m_previewReleases)) {
         writeSetting("previewReleases", m_previewReleases ? "on" : std::string());
         readReleases();
         writeAvailableToolsFile();
+        stageUpdate();
     }
     ImGui::SameLine();
     ImGui::PushTextWrapPos(0.0f);
@@ -164,10 +182,43 @@ void App::generalSettings() {
     ImGui::SetItemTooltip("%s", m_shell.commands.shortcutOf("Keyboard Shortcuts").c_str());
 }
 
+// [Update and Restart], [Restart Now]: finishJob starts the new Manager
 void App::updateManager() {
-    startJob(jobSpec(tr("Manager update"),
-                     powershellArgs(installerScript(), withPreview({"update", "-Index", releaseIndex(), "-To", mkcontract::joinPath(userDirectory(), "manager")})),
-                     mkkit::StopMode::Ask, "update"));
+    std::vector<std::string> args = {"apply", "-To", managerFolder()};
+    if (!managerUpdateReady()) args = withPreview({"update", "-Index", releaseIndex(), "-To", managerFolder()});
+    startJob(jobSpec(tr("Manager update"), powershellArgs(installerScript(), args), mkkit::StopMode::Ask, "update"));
+}
+
+bool App::managerUpdateReady() const {
+    return managerUpdateAvailable() && !m_update.running() && m_stagedVersion == m_managerRelease.version;
+}
+
+std::string App::managerUpdateText() const {
+    if (managerUpdateReady() && updateChoice().automatic) return trf("MkManager %s is ready. It starts the next time you open MkManager.", m_managerRelease.version.c_str());
+    return trf("MkManager %s is available.", m_managerRelease.version.c_str());
+}
+
+// After the release list was read: gets a newer Manager ready, silently. Without a connection the next list tries again
+void App::stageUpdate() {
+    if (!selfUpdate || m_update.running()) return;
+    StagedUpdate staged = stagedUpdate();
+    if (!staged.version.empty() && !m_managerRelease.version.empty() && staged.version != m_managerRelease.version) { // withdrawn, a preview not wanted any more, or older
+        std::error_code ec;
+        std::filesystem::remove_all(mkcontract::pathOf(mkcontract::joinPath(managerFolder(), ".update")), ec);
+        staged = {};
+    }
+    m_stagedVersion = staged.version;
+    if (!shouldStage(m_managerRelease.version, staged, MKMANAGER_VERSION, updateChoice())) return;
+    mkkit::JobSpec spec = quietJob(tr("Manager update"), powershellArgs(installerScript(), withPreview({"stage", "-Index", releaseIndex(), "-To", managerFolder()})),
+                                   jobKey({"stage", m_managerRelease.version}));
+    spec.stop = mkkit::StopMode::Ask;
+    m_update.start(std::move(spec));
+}
+
+void App::takeStagedUpdate() {
+    if (!m_update.takeFinished()) return;
+    m_stagedVersion = stagedUpdate().version;
+    if (m_update.exitCode() == kUpdateDoesNotRun) writeSetting("updateFailed", m_update.key().substr(m_update.key().find('\t') + 1));
 }
 
 void App::installLanguage(const std::string& code) {

@@ -70,6 +70,8 @@ public:
     bool quitRequested = false; // after an update started the new Manager
     bool syncDesktopEntries = false; // true in interactive desktop runs: keeps Linux .desktop entries up to date
 
+    bool selfUpdate = false; // gets a newer Manager ready for the next start; off for a copy that isn't the installed one and for captures
+
     void init(const std::string& extraEngine, const std::string& userDir);
     mkkit::Shell& shell() { return m_shell; } // command line --command, --palette
     void frame();
@@ -101,6 +103,7 @@ public:
     void dropPath(const std::string& path) { m_drops.push_back(path); } // a folder or file dragged into the window (takeDrops)
     float uiScale() const { return static_cast<float>(m_uiScale) / 100.0f; }
     void showMods(const std::string& project) { m_askMods = project; } // --mods-dialog <project folder>: the Mods dialog (screen check)
+    void showUpdated(); // --updated: says which version this is now
     void showEngineInstall(const std::string& version) { m_askEngine = version; } // --ask-engine <version>: the install dialog (screen check)
 
 private:
@@ -119,6 +122,12 @@ private:
     void settingsPopup();
     void generalSettings();
     bool managerUpdateAvailable() const;
+    std::string managerUpdateText() const;
+    bool managerUpdateReady() const; // downloaded: the next start, or [Restart Now], switches to it
+    mkkit::Jobs m_update; // beside m_job, so that nothing the user starts waits for it
+    void stageUpdate();
+    void takeStagedUpdate();
+    std::string m_stagedVersion; // what waits in <manager folder>/.update
 
     // Releases (AppReleases.cpp): what the index offers, with the previews only for people who asked for them (manager_settings.txt "previewReleases")
     std::string m_releaseOutput; // of install.ps1 list, read again when the setting changes
@@ -336,6 +345,7 @@ private:
     std::vector<Release> m_releases;
     std::string m_releasesError;
     bool m_releasesFetched = false;
+    Uint64 m_releasesTime = 0; // SDL_GetTicks of the last read
     bool m_jobListsReleases = false;
     Release m_managerRelease; // the index's Manager entry (update check)
     std::vector<LanguageRelease> m_languageReleases;   // the index's editor language packs ([Settings] > General)

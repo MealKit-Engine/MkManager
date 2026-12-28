@@ -18,6 +18,7 @@
 #include "AppShared.h"
 #include "Get.h"
 #include "History.h"
+#include "SelfUpdate.h"
 #include "Share.h"
 #include "Lfs.h"
 #include "ManagerLogo.h"
@@ -410,6 +411,29 @@ int setupFromPackage(bool launch) {
     return 0;
 }
 
+// A newer Manager that was downloaded the last time (SelfUpdate.h) goes in place before the window shows, and starts with this one's arguments.
+// true: it did, this process is done. Whatever goes wrong, this version starts as usual
+bool applyStagedUpdate(int argc, char** argv) {
+    if (!mkmanager::installedCopy()) return false;
+    const mkmanager::StagedUpdate staged = mkmanager::stagedUpdate();
+    if (!mkmanager::shouldApply(staged, MKMANAGER_VERSION, mkmanager::updateChoice())) return false;
+    std::string output;
+    const int code = mkmanager::runProcess(mkmanager::powershellArgs(mkmanager::installerScript(), {"apply", "-To", mkmanager::managerFolder(), "-CallerPid",
+                                                                                                    std::to_string(static_cast<unsigned long>(_getpid()))}),
+                                           output);
+    if (code == mkmanager::kUpdateWaits) return false;
+    if (code != 0) {
+        mkmanager::writeSetting("updateFailed", staged.version); // not at every start again; Settings > General still offers it
+        std::printf("%s", output.c_str());
+        return false;
+    }
+    std::vector<std::string> args = {mkmanager::managerExe()};
+    args.insert(args.end(), argv + 1, argv + argc);
+    args.push_back("--updated");
+    std::string error;
+    return mkmanager::launchDetached(args, error);
+}
+
 // An update renames the running exe to MkManager.old.exe (MkManager.old on Linux; install.ps1 update); the next start deletes it
 void removeOldExe() {
     const char* base = SDL_GetBasePath();
@@ -509,7 +533,7 @@ bool onSomeDisplay(const Placement& p) {
 int main(int argc, char** argv) {
     std::string engine, newName, newPath, newTemplate, newModules, open;
     mkkit::CommonArgs common; // --frames, --capture, --lang (mkkit/AppFrame.h)
-    bool list = false, releases = false, enginesTab = false, toolsTab = false, settings = false, newDialog = false, noLaunch = false, uninstall = false, assumeYes = false, getDialog = false, loginOnly = false, logoutOnly = false, loginDialog = false, accountDialog = false;
+    bool list = false, releases = false, enginesTab = false, toolsTab = false, settings = false, newDialog = false, noLaunch = false, uninstall = false, assumeYes = false, getDialog = false, loginOnly = false, logoutOnly = false, loginDialog = false, accountDialog = false, updated = false;
     std::string lockWhat, lockFolder, lockPath, locksDialogFolder;
     bool lockForce = false;
     std::string historyWhat, historyFolder, historyArg1, historyArg2, historyDialogFolder;
@@ -585,6 +609,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--ask-engine") == 0 && i + 1 < argc) askEngine = argv[++i];
         else if (std::strcmp(argv[i], "--mods-dialog") == 0 && i + 1 < argc) modsDialog = argv[++i];
         else if (std::strcmp(argv[i], "--no-launch") == 0) noLaunch = true;
+        else if (std::strcmp(argv[i], "--updated") == 0) updated = true; // the version before started this one
         else if (std::strcmp(argv[i], "--uninstall") == 0) uninstall = true;
         else if (std::strcmp(argv[i], "--yes") == 0) assumeYes = true;
         else if (std::strcmp(argv[i], "--install-engine") == 0 && i + 1 < argc) installVersion = argv[++i];
@@ -611,6 +636,7 @@ int main(int argc, char** argv) {
     if (common.frames == 0 && !windowless) {
         const int setup = setupFromPackage(!noLaunch);
         if (setup >= 0) return setup;
+        if (applyStagedUpdate(argc, argv)) return 0;
     }
     if (windowless) {
         if (!engine.empty()) {
@@ -648,9 +674,11 @@ int main(int argc, char** argv) {
         app.iconFont = host.iconFont;
         app.renderer = host.renderer;
         app.syncDesktopEntries = !automated && !std::getenv("MEALKIT_USER_DIR");
+        app.selfUpdate = !automated && mkmanager::installedCopy();
         app.init(engine, common.userDir("MealKit Manager")); // the settings folder keeps its first name
         app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
         if (!common.lang.empty()) mkmanager::setLanguage(common.lang);
+        if (updated) app.showUpdated();
         if (enginesTab) app.showEngines();
         if (toolsTab) app.showToolsPage();
         if (settings) app.showSettings();

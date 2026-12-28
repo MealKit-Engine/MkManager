@@ -4,7 +4,7 @@
 #   cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 #   cmake --install build --prefix "%LOCALAPPDATA%\MealKit\manager"   (the editor launches this when opened without a project)
 cmake_minimum_required(VERSION 3.25)
-project(MkManager VERSION 0.13.0 LANGUAGES C CXX)
+project(MkManager VERSION 0.14.0 LANGUAGES C CXX)
 
 # SDL3 (static, without tests/examples)
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
@@ -32,7 +32,7 @@ set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mkkit" CACHE PATH "MkKit 
 add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
 
 # Data layer (no window, used by tests)
-add_library(mkmanager_core STATIC src/Catalog.h src/Catalog.cpp src/DesktopEntries.h src/DesktopEntries.cpp src/Strings.h src/Sync.h src/Sync.cpp src/Lfs.h src/Lfs.cpp src/History.h src/History.cpp src/Share.h src/Share.cpp src/Get.h src/Get.cpp src/GitProgress.h src/GitProgress.cpp src/Records.h src/Records.cpp src/GitState.h src/GitState.cpp src/DiskUse.h src/DiskUse.cpp src/Exports.h src/Exports.cpp)
+add_library(mkmanager_core STATIC src/Catalog.h src/Catalog.cpp src/DesktopEntries.h src/DesktopEntries.cpp src/Strings.h src/Sync.h src/Sync.cpp src/Lfs.h src/Lfs.cpp src/History.h src/History.cpp src/Share.h src/Share.cpp src/Get.h src/Get.cpp src/GitProgress.h src/GitProgress.cpp src/Records.h src/Records.cpp src/GitState.h src/GitState.cpp src/DiskUse.h src/DiskUse.cpp src/Exports.h src/Exports.cpp src/SelfUpdate.h src/SelfUpdate.cpp)
 target_include_directories(mkmanager_core PUBLIC src)
 target_link_libraries(mkmanager_core PUBLIC mkcontract mkkit_strings mkkit_jobs)
 target_compile_features(mkmanager_core PUBLIC cxx_std_20)

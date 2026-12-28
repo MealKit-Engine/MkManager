@@ -45,6 +45,10 @@
 #   install.ps1 logout                                                     → sign out of GitHub: the GitHub CLI's login and Git Credential Manager's account (the other tools' logins stay)
 #   install.ps1 update -Index <url|path> -To <folder>                      → the index's "manager" entry: download, SHA-256, replace the files in To
 #                                                                            (the running exe is renamed to MkManager.old.exe), last line: updated<TAB><version>
+#   install.ps1 stage -Index <url|path> -To <folder>                       → the first half of update: gets the new Manager ready in <To>\.update, replaces nothing.
+#                                                                            Last line: staged<TAB><version>. Exit code 4: that version doesn't run on this PC
+#   install.ps1 apply -To <folder> [-CallerPid <pid>]                      → the second half: replaces the files in To with what stage left. With -CallerPid only
+#                                                                            when no other Manager than that process runs (exit code 3: one does), last line as update's
 #   install.ps1 uninstall -To <folder> [-WaitPid <pid>]                    → waits for that process to quit, removes the shortcuts, the uninstall entry
 #                                                                            and To. Engines, tools and the user lists stay.
 # Packages (engine, tool, language, update) are downloaded to <Root or To>\.downloads\<sha256>.part, which stays there when a download is cut off or
@@ -57,7 +61,7 @@
 # A signed index has a "signature" line over the rest of the file. The published index must have one as soon as $indexKeys below has a key.
 # The index is engine tools\release_index.ps1's format 1. url may be https, file:/// or a plain path (local tests); http only on this PC.
 param(
-    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("list", "engine", "removeengine", "notes", "tool", "toolback", "archive", "removetool", "language", "removelanguage", "self", "shortcuts", "check", "setup", "login", "logout", "avatar", "update", "uninstall")][string]$Command,
+    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("list", "engine", "removeengine", "notes", "tool", "toolback", "archive", "removetool", "language", "removelanguage", "self", "shortcuts", "check", "setup", "login", "logout", "avatar", "update", "stage", "apply", "uninstall")][string]$Command,
     [string]$Name = "",
     [string]$Index = "",
     [string]$Version = "",
@@ -65,6 +69,7 @@ param(
     [string]$From = "",
     [string]$To = "",
     [int]$WaitPid = 0,
+    [int]$CallerPid = 0, # apply: the Manager that asks, which may run
     [string]$Out = "", # login: a file that gets the one-time code the browser page asks for, as soon as there is one
     [switch]$Preview,
     [switch]$AcceptLicense
@@ -86,8 +91,8 @@ $oldName = if ($onLinux) { "MkManager.old" } else { "MkManager.old.exe" }
 $packageFiles = @($exeName, "FluentSystemIcons-Regular.ttf", "Pretendard-Regular.ttf", "Pretendard-SemiBold.ttf", "Pretendard-OFL.txt", "install.ps1", "LICENSE") # what a Manager package holds besides SETUP
 if ($onLinux) { $packageFiles += "MkManager.png" } # the .desktop entry's icon (Windows takes it from the exe)
 # Copies a Manager package's files over an installed one: the names above and the language files (strings/, strings/mkkit/)
-function Copy-ManagerFiles([string]$source, [string]$target) {
-    $names = @($packageFiles)
+function Copy-ManagerFiles([string]$source, [string]$target, [switch]$WithoutExe) {
+    $names = @($packageFiles | Where-Object { -not $WithoutExe -or $_ -ne $exeName })
     $strings = Join-Path $source "strings"
     if (Test-Path $strings) {
         $base = (Get-Item -LiteralPath $source).FullName.TrimEnd("\", "/").Length + 1
@@ -897,6 +902,82 @@ if ($Command -eq "shortcuts" -or $Command -eq "self") {
     Make-Shortcuts $To
     exit 0
 }
+# --- The Manager's own update, in two halves: the new files wait in <To>\.update until nothing is lost by swapping them in
+# One at a time: two open Managers may both want to. The lock goes with this process
+function Lock-Update {
+    New-Item -ItemType Directory -Force $To | Out-Null
+    try { $script:updateLock = [IO.File]::Open((Join-Path $To ".update.lock"), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+    catch { Fail "Another MkManager is updating. Try again in a moment." }
+}
+function Stage-Update($entry) {
+    $update = Join-Path $To ".update"
+    $ready = Join-Path $update "ready.txt"
+    if (Test-Path $update) { Remove-Item -Recurse -Force $update }
+    $zip = Get-Package $entry $To
+    $files = Join-Path $update "files"
+    Expand-Package $zip $files
+    $exe = Join-Path $files $exeName
+    if (-not (Test-Path $exe)) { Remove-Item -Recurse -Force $update; Fail "The package has no $exeName." }
+    # It has to start here (a missing system library, a blocked file) and be the version the index says, or every start would update again
+    $said = try { (& $exe --version 2>&1 | Out-String).Trim() } catch { $_.Exception.Message }
+    if ($said -ne "MkManager $($entry.version)") {
+        Remove-Item -Recurse -Force $update
+        Remove-Package $zip
+        Write-Host "[MealKit] MkManager $($entry.version) doesn't run on this PC. Nothing was changed. $said"
+        exit 4
+    }
+    # Last: without this file the folder is a stage cut short
+    [IO.File]::WriteAllText($ready, "version $($entry.version)`npreview $(if ($entry.channel) { 1 } else { 0 })`n")
+    Remove-Package $zip
+}
+function Apply-Update {
+    $update = Join-Path $To ".update"
+    $ready = Join-Path $update "ready.txt"
+    $new = Join-Path $update "files"
+    $exe = Join-Path $To $exeName
+    if (-not (Test-Path $ready) -or -not (Test-Path (Join-Path $new $exeName))) { Fail "There is no update to apply." }
+    $version = [regex]::Match([IO.File]::ReadAllText($ready), '(?m)^version (\S+)').Groups[1].Value
+    Commit
+    # The exe goes last and by renaming, so a cut in between leaves the old one, which applies the update again at its next start.
+    # A running exe can be renamed but not overwritten on Windows: the old one steps aside and is deleted on the next start
+    $fresh = Join-Path $To "$exeName.new"
+    $old = Join-Path $To $oldName
+    $before = Join-Path $update "before"
+    try {
+        Copy-Item -LiteralPath (Join-Path $new $exeName) -Destination $fresh -Force
+        if (Test-Path $before) { Remove-Item -Recurse -Force $before } # of a try before this one
+        New-Item -ItemType Directory -Force $before | Out-Null
+        Copy-ManagerFiles $To $before -WithoutExe
+        Copy-ManagerFiles $new $To -WithoutExe
+        if ($onLinux) { [IO.File]::Move($fresh, $exe, $true) }
+        else {
+            if (Test-Path $old) { Remove-Item -Force $old -ErrorAction SilentlyContinue }
+            if (Test-Path $exe) { Rename-Item $exe $oldName }
+            Rename-Item $fresh $exeName
+        }
+    } catch {
+        $why = $_.Exception.Message
+        if (-not (Test-Path $exe) -and (Test-Path $old)) { Rename-Item $old $exeName }
+        try { if (Test-Path $before) { Copy-ManagerFiles $before $To -WithoutExe } } catch { $why += " ($($_.Exception.Message))" }
+        Remove-Item -Force $fresh -ErrorAction SilentlyContinue
+        Fail "Could not replace the Manager files: $why"
+    }
+    Remove-Item -Recurse -Force $update -ErrorAction SilentlyContinue
+    # The new Manager is in place: neither of these may turn that into a failure
+    try { Register $To } catch { Write-Host "[MealKit] Installed apps entry: $($_.Exception.Message)" }
+    if ($onLinux) { try { Make-Shortcut (Applications-Folder) $exe | Out-Null } catch { Write-Host "[MealKit] No .desktop entry: $($_.Exception.Message)" } }
+    Write-Output "updated`t$version"
+}
+if ($Command -eq "apply") {
+    if (-not $To) { Fail "apply needs -To" }
+    if ($CallerPid -and @(Running-From $To | Where-Object { $_.Id -ne $CallerPid }).Count) {
+        Write-Host "[MealKit] Another MkManager is open. The update waits until it is closed."
+        exit 3
+    }
+    Lock-Update
+    Apply-Update
+    exit 0
+}
 if (-not $Index) { Fail "$Command needs -Index" }
 
 $temp = Join-Path ([IO.Path]::GetTempPath()) ("mealkit-install-" + [Guid]::NewGuid().ToString("N"))
@@ -976,29 +1057,12 @@ try {
         Write-Output "installed`t$target"
         exit 0
     }
-    if ($Command -eq "update") {
-        if (-not $To) { Fail "update needs -To" }
+    if ($Command -eq "update" -or $Command -eq "stage") {
+        if (-not $To) { Fail "$Command needs -To" }
         if (-not $mgr) { Fail "The release index has no MkManager entry." }
-        $zip = Get-Package $mgr $To
-        $new = Join-Path $temp "manager"
-        Expand-Package $zip $new
-        if (-not (Test-Path (Join-Path $new $exeName))) { Fail "The package has no $exeName." }
-        Commit
-        # A running exe can be renamed but not overwritten (Windows: locked; Linux: text file busy): the old one steps aside and is deleted on the next start
-        $exe = Join-Path $To $exeName
-        $old = Join-Path $To $oldName
-        if (Test-Path $old) { Remove-Item -Force $old -ErrorAction SilentlyContinue }
-        if (Test-Path $exe) { Rename-Item $exe $oldName }
-        try {
-            Copy-ManagerFiles $new $To
-        } catch {
-            if (-not (Test-Path $exe) -and (Test-Path $old)) { Rename-Item $old $exeName }
-            Fail "Could not replace the Manager files: $($_.Exception.Message)"
-        }
-        Remove-Package $zip
-        Register $To
-        if ($onLinux) { Make-Shortcut (Applications-Folder) $exe | Out-Null }
-        Write-Output "updated`t$($mgr.version)"
+        Lock-Update
+        Stage-Update $mgr
+        if ($Command -eq "update") { Apply-Update } else { Write-Output "staged`t$($mgr.version)" }
         exit 0
     }
 
