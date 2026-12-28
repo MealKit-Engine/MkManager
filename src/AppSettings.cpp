@@ -68,24 +68,18 @@ void App::generalSettings() {
 
     // Language: the editor settings' language line, shared with the editor and the tools (docs/UX_REVIEW.md 3.4)
     {
-        struct Option {
-            const char* code;
-            const char* label; // each language's own name, never translated
-        };
-        static const Option options[] = {{"ko", "\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4"}, {"en", "English"}}; // 한국어
-        const char* current = language();
-        const char* preview = options[0].label;
-        for (const Option& o : options)
-            if (std::strcmp(o.code, current) == 0) preview = o.label;
+        const std::string current = language();
+        const char* preview = "English";
+        for (const mkkit::Language& l : mkkit::languages()) // each in its own language, never translated
+            if (l.code == current) preview = l.name.c_str();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(tr("Language"));
         ImGui::SameLine();
         ImGui::SetNextItemWidth(200.0f * ImGui::GetStyle().FontScaleDpi);
         if (ImGui::BeginCombo("##language", preview)) {
-            for (const Option& o : options)
-                if (ImGui::Selectable(o.label, std::strcmp(o.code, current) == 0) && std::strcmp(o.code, current) != 0) {
-                    if (mkcontract::setEditorSetting("language", o.code)) setLanguage(o.code);
-                    else setStatus(trf("Cannot save the language: %s", userDirectory().c_str()), true);
+            for (const mkkit::Language& l : mkkit::languages())
+                if (ImGui::Selectable(l.name.c_str(), l.code == current) && l.code != current) {
+                    if (!mkkit::saveLanguage(l.code)) setStatus(trf("Cannot save the language: %s", userDirectory().c_str()), true);
                 }
             ImGui::EndCombo();
         }
@@ -169,12 +163,12 @@ void App::installLanguage(const std::string& code) {
                      jobKey({"language", code})));
 }
 
-// Editor language packs (docs: engine DECISIONS 2026-12-16 "Language packs"): one row per pack in the release index, then the installed ones the
-// index doesn't list. A pack is one file in <user folder>/languages; the editor scans it at start next to its own languages
+// Language packs for the editor and the tools (docs: engine DECISIONS 2026-12-16 "Language packs"): one row per pack in the release index, then the installed ones the
+// index doesn't list. A pack is one file in <user folder>/languages; each scans it at start next to its own languages
 void App::languagePacks() {
     if (m_languageReleases.empty() && m_installedLanguages.empty()) return;
     ImGui::Spacing();
-    ImGui::SeparatorText(tr("Editor languages"));
+    ImGui::SeparatorText(tr("Language packs"));
     const bool busy = m_job.running();
     const auto row = [&](const std::string& code, const std::string& name, const std::string& installed, const LanguageRelease* release) {
         ImGui::PushID(code.c_str());

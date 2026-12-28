@@ -62,6 +62,22 @@ $exeName = if ($onLinux) { "MkManager" } else { "MkManager.exe" }
 $oldName = if ($onLinux) { "MkManager.old" } else { "MkManager.old.exe" }
 $packageFiles = @($exeName, "FluentSystemIcons-Regular.ttf", "Pretendard-Regular.ttf", "Pretendard-SemiBold.ttf", "Pretendard-OFL.txt", "install.ps1", "LICENSE") # what a Manager package holds besides SETUP
 if ($onLinux) { $packageFiles += "MkManager.png" } # the .desktop entry's icon (Windows takes it from the exe)
+# Copies a Manager package's files over an installed one: the names above and the language files (strings/, strings/mkkit/)
+function Copy-ManagerFiles([string]$source, [string]$target) {
+    $names = @($packageFiles)
+    $strings = Join-Path $source "strings"
+    if (Test-Path $strings) {
+        $base = (Get-Item -LiteralPath $source).FullName.TrimEnd("\", "/").Length + 1
+        $names += @(Get-ChildItem -LiteralPath $strings -Recurse -File -Filter *.txt | ForEach-Object { $_.FullName.Substring($base) })
+    }
+    foreach ($name in $names) {
+        $file = Join-Path $source $name
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        $destination = Join-Path $target $name
+        New-Item -ItemType Directory -Force (Split-Path $destination -Parent) | Out-Null
+        try { Copy-Item -LiteralPath $file -Destination $destination -Force } catch { throw "$name`: $($_.Exception.Message)" }
+    }
+}
 function PlatformOf($e) { if ($e.platform) { return [string]$e.platform } return "windows-x64" }
 
 function Fail([string]$message) { Write-Host "[MealKit] $message"; exit 1 }
@@ -532,13 +548,7 @@ if ($Command -eq "shortcuts" -or $Command -eq "self") {
         if (-not (Test-Path (Join-Path $From $exeName))) { Fail "No $exeName in $From" }
         New-Item -ItemType Directory -Force $To | Out-Null
         # The running Manager is the package copy, so the installed exe isn't in use (an open installed Manager would block this: close it first)
-        foreach ($name in $packageFiles) {
-            $src = Join-Path $From $name
-            if (Test-Path $src) {
-                try { Copy-Item -LiteralPath $src -Destination (Join-Path $To $name) -Force }
-                catch { Fail "Could not replace $name in $To (is MkManager open there? Close it and try again)" }
-            }
-        }
+        try { Copy-ManagerFiles $From $To } catch { Fail "Could not replace the files in $To (is MkManager open there? Close it and try again): $($_.Exception.Message)" }
         Write-Output "installed`t$To"
     }
     Make-Shortcuts $To
@@ -613,10 +623,7 @@ try {
         if (Test-Path $old) { Remove-Item -Force $old -ErrorAction SilentlyContinue }
         if (Test-Path $exe) { Rename-Item $exe $oldName }
         try {
-            foreach ($name in $packageFiles) {
-                $src = Join-Path $new $name
-                if (Test-Path $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $To $name) -Force }
-            }
+            Copy-ManagerFiles $new $To
         } catch {
             if (-not (Test-Path $exe) -and (Test-Path $old)) { Rename-Item $old $exeName }
             Fail "Could not replace the Manager files: $($_.Exception.Message)"

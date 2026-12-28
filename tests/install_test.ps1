@@ -153,9 +153,24 @@ try {
     Remove-Item -Recurse -Force $tools
     $r = Wait-Install (Start-Install (New-Index (Join-Path $www "good.zip") "good.zip") $tools)
     Check ($r.Code -eq 0 -and (Test-Path $installed)) "installed from a file: $($r.Output)"
+
+    # The Manager installs itself, language files included, and again over an older copy
+    $package = Join-Path $root "package"
+    $manager = Join-Path $root "manager"
+    New-Item -ItemType Directory (Join-Path $package "strings/mkkit") | Out-Null
+    $env:MEALKIT_UNINSTALL_KEY = "MkManager-install-test"
+    if ($IsLinux) { [IO.File]::WriteAllText((Join-Path $package "MkManager"), "one") }
+    else { Copy-Item (Join-Path $env:SystemRoot "System32\where.exe") (Join-Path $package "MkManager.exe") } # any program: the installer asks its version
+    foreach ($name in "strings/ko.txt", "strings/mkkit/ko.txt", "SETUP") { [IO.File]::WriteAllText((Join-Path $package $name), "one") }
+    & $shell -NoProfile -ExecutionPolicy Bypass -File $installer self -From $package -To $manager | Out-Null
+    Check ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $manager "strings/mkkit/ko.txt")) -and -not (Test-Path (Join-Path $manager "SETUP"))) "the Manager is installed with its language files"
+    [IO.File]::WriteAllText((Join-Path $package "strings/ko.txt"), "two")
+    & $shell -NoProfile -ExecutionPolicy Bypass -File $installer self -From $package -To $manager | Out-Null
+    Check ($LASTEXITCODE -eq 0 -and [IO.File]::ReadAllText((Join-Path $manager "strings/ko.txt")) -eq "two" -and -not (Test-Path (Join-Path $manager "strings/strings"))) "and replaces them"
 } finally {
     $listener.Stop()
     $server.Stop()
+    if (-not $IsLinux) { Remove-Item "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MkManager-install-test" -Recurse -Force -ErrorAction SilentlyContinue }
     Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
 }
 if ($script:failed) { Write-Host "FAILED ($script:failed)"; exit 1 }

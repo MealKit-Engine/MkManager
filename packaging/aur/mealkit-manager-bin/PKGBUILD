@@ -36,6 +36,7 @@ package() {
   install -d "$pkgdir/opt/$_name"
   install -m755 MkManager "$pkgdir/opt/$_name/"
   install -m644 FluentSystemIcons-Regular.ttf Pretendard-Regular.ttf Pretendard-SemiBold.ttf MkManager.png install.ps1 "$pkgdir/opt/$_name/"
+  if [ -d strings ]; then cp -r strings "$pkgdir/opt/$_name/"; fi # language files, from 0.12.0 on
   install -d "$pkgdir/usr/bin"
   ln -s "/opt/$_name/MkManager" "$pkgdir/usr/bin/$_name"
   install -Dm644 MkManager.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/MkManager.png"

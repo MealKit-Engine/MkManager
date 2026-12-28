@@ -435,8 +435,6 @@ void Catalog::load(const std::string& extraEngine) {
 
     // Tools: the same search as the editor's [Tools] menu (unreadable manifests are left out)
     m_tools = mkcontract::findTools(mkcontract::toolSearchRoots(), nullptr, true); // MCP servers too: they are installed here
-    const std::string language = mkcontract::editorSetting("language");
-    if (!language.empty()) m_language = language;
 }
 
 const Engine* Catalog::engineFor(const Project& project, bool* byVersion) const {
