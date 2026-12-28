@@ -70,8 +70,8 @@ param(
     [switch]$AcceptLicense
 )
 # Public keys the published release index is signed with: "<modulus>:<exponent>" in base64, printed by engine tools\release_index.ps1 -NewKey.
-# Two while the key changes. None yet: the index is read without a check, over https only
-$indexKeys = @()
+# Keep both public keys during key rotation.
+$indexKeys = @('mjOaJTEv5FuAEiw6Dg8ib1O/flKAeUbFeiXsKNIOYktIQwydijBMcbsNHaduofVNWLDpyYenaEzf6xfXBvMWcx42q6cd/6xhOj2uBFALyDeu+tdzscmMvaJjw1YKGbgfuFpuPHzKDedZoZ8YnqTcVCwV2w0oxg78yS0erLs5b9KWN+duhJga5rxhQ5K75G55eBvKO6iDAdA1Y2AaSkneZl0cz4Cexfr2czNmiWQXD9ZspPlicXYOwRKq6SRkObvl15hFV9YATMnS9hdtOB/8w/aUnigyS4SUmkFcuG1ChH6cvwi90TT+qyFoDqjidZHAZnV76dJLdits+n3VGOX7Yna3OijKsHfdJyxUbnHGkgRBKMR5ke6SoXZME5yWkl68FBlrwb4LXoiJb4ofuBbEi+xo/vfCKrEU2ZnnEGrxGby0a/ZC+g+6ubSzCNfZXDpw+IYA+hEAh14XbJ9nDQA+1k1888TPeDyfIfF2aQiwMAbYE6leF6c5cNRXlQa5ZlBd:AQAB')
 $publishedIndex = "https://raw.githubusercontent.com/MealKit-Engine/MealKit-Releases/main/index.json"
 if ($env:MEALKIT_INDEX_TEST_KEY) { $indexKeys = @($env:MEALKIT_INDEX_TEST_KEY); $publishedIndex = $Index } # tests: this key, for whatever index is read
 $ErrorActionPreference = "Stop"
