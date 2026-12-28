@@ -140,9 +140,12 @@ try {
     Check ($r.Code -eq 0 -and $r.Output -match "staged`t1\.1\.0" -and [IO.File]::ReadAllText($ready) -eq "version 1.1.0`npreview 0`n") "ready for later: $($r.Output)"
     Check ((Said) -eq "MkManager 1.0.0" -and [IO.File]::ReadAllText($korean) -eq "1.0.0") "and nothing replaced"
     # Another open Manager keeps it waiting
-    $other = if ($onLinux) { Copy-Item /bin/sleep (Join-Path $manager "other"); Start-Process (Join-Path $manager "other") 60 -PassThru }
+    $other = if ($onLinux) { Copy-Item /bin/sleep (Join-Path $manager "sleep"); Start-Process (Join-Path $manager "sleep") 60 -PassThru } # keeps its name: newer systems have one program for all of coreutils
              else { Start-Process (Join-Path $manager $exeName) "--wait" -PassThru -WindowStyle Hidden }
-    try { $r = Install @("apply", "-To", $manager, "-CallerPid", $PID) } finally { $other.Kill(); [void]$other.WaitForExit(5000) }
+    try {
+        $r = Install @("apply", "-To", $manager, "-CallerPid", $PID)
+        Check (-not $other.HasExited) "the other program ran all the time"
+    } finally { if (-not $other.HasExited) { $other.Kill() }; [void]$other.WaitForExit(5000) }
     Check ($r.Code -eq 3 -and (Said) -eq "MkManager 1.0.0" -and (Test-Path $ready)) "it waits for the other Manager: $($r.Output)"
     # A file that can't be replaced: everything is as before
     Move-Item (Join-Path $manager "strings") (Join-Path $root "strings-kept"); [IO.File]::WriteAllText((Join-Path $manager "strings"), "a file where a folder goes")
