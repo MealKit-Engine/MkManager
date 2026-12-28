@@ -9,7 +9,7 @@ namespace mkmanager {
 // Names are the manifests' names (each tool repo's tool/mealkit-tool.txt); the icons are their app icons (ToolIcons.h)
 struct SuiteTool {
     const char* name;
-    const char* summary; // English source, Korean in Strings.cpp
+    const char* summary; // English source, the other languages in strings/
     const char* opens;   // the manifest's opens line, shown before the tool is installed
     const unsigned char* png; // null: the glyph tile
     size_t pngSize;

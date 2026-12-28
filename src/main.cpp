@@ -1,5 +1,5 @@
 // MkManager executable: SDL3 window + SDL_Renderer + Dear ImGui (same framework as the MkAudio tool). The actual screen is App.
-//   MkManager [--engine <engine folder>] [--lang ko|en] [--frames N --capture <png>]   (--new-dialog: open [New Project], --settings / --engines: open Settings at General / Engines, --tools: start on the Tools page)
+//   MkManager [--engine <engine folder>] [--lang <code>] [--frames N --capture <png>]   (--new-dialog: open [New Project], --settings / --engines: open Settings at General / Engines, --tools: start on the Tools page)
 //   MkManager --list      prints project/engine/tool lists without a window (for tests/scripts)
 //   MkManager [--engine <engine>] --new <name> --path <location> [--template arena|empty|empty2d|coop|<sample repo address or folder>] [--modules a,b]   new project without a window (same script as the screen's [New Project])
 //   MkManager --get <git address> [--path <location>]       clones a game, adds it to the list and installs the engine version it needs

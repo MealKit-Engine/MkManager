@@ -4,7 +4,7 @@ Hub app for the [MealKit](https://github.com/MealKit-Engine/MealKit) tool family
 
 > **Beta (v0.x).** MealKit is under active development: APIs and file formats may change between versions, and projects are moved forward with the upgrade tool. Feedback and bug reports are welcome.
 
-- **Editor languages** (Settings > General): installs, updates and removes editor language packs from the release index into `<user folder>/languages`.
+- **Language packs** (Settings > General): installs, updates and removes languages of the editor and the tools from the release index into `<user folder>/languages`.
 - **Projects**: recent and favorite projects (the same list the editor keeps), search, create a new project, import a folder (or drag it into the window), open it in its engine's editor, upgrade it when the engine is newer, show the folder. New Project lists the registry's source modules to add (`new_project.ps1 -Modules`; `--modules a,b` on the command line). A project's modules are managed afterwards in the editor's [Modules] window.
 - **Mods**: a project's menu has [Mods...] for the mods of the game itself (`<game data>/<project name>/mods`, `src/AppMods.cpp`; `--mods-dialog <folder>` for screen checks). Not the same as a project's source modules.
 - **Jobs**: installs, [Get Game...], [Sync] and editor builds run in the background, one after another. The strip at the bottom shows how far they are (bytes, when something is downloaded), [Stop], and [Resume] or [Try Again] afterwards. [Jobs] in the header keeps the last 20 with what they printed.
@@ -19,7 +19,7 @@ The Manager does not link the engine. It talks to it only through files and comm
 | engines added in the Manager | `%LOCALAPPDATA%\MealKit\engines.txt` |
 | the last finished jobs, for [Jobs] and `--jobs` | `%LOCALAPPDATA%\MealKit\manager_jobs.txt` |
 | the size of text and buttons in percent (Settings > General, this window only) | `%LOCALAPPDATA%\MealKit\manager_settings.txt` (`uiScale`) |
-| language (`ko`, `en`) and extra tool folders | `%LOCALAPPDATA%\MealKit\editor_settings.txt` (`language`, `toolPath` lines) |
+| language (no line: the system's) and extra tool folders | `%LOCALAPPDATA%\MealKit\editor_settings.txt` (`language`, `toolPath` lines) |
 | a project's engine | `mealkit.project`: `engine <folder>`, `engineVersion <version>` |
 | an engine | `VERSION`, `build\Editor\bin\MkEditor.exe`, `tools\new_project.ps1`, `tools\upgrade_project.ps1` |
 | tools | `%LOCALAPPDATA%\MealKit\tools\<tool>\mealkit-tool.txt` |
@@ -44,7 +44,7 @@ Other platforms: `cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release 
 ## Command line
 
 ```
-MkManager [--engine <engine folder>] [--lang ko|en]
+MkManager [--engine <engine folder>] [--lang <code>]
 MkManager --list                                   print engines, projects and tools
 MkManager [--engine <folder>] --new <Name> --path <folder> [--template arena|empty|empty2d|coop|<sample repo address or folder>]   create a project without a window (empty: engine 0.7.21+; coop, sample repos: engines with samples.lock)
 MkManager --open <project folder>                  open a project in its engine's editor

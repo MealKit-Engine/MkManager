@@ -76,7 +76,6 @@ void testCatalog(const fs::path& root) {
 
     Catalog catalog;
     catalog.load();
-    CHECK(catalog.language() == "en");
     CHECK(catalog.projects().size() == 4);
     if (catalog.projects().size() == 4) {
         const Project& first = catalog.projects()[0]; // favorites first
@@ -243,10 +242,9 @@ void testMods(const fs::path& root) {
     CHECK(modCookTool(engine).find("Editor") != std::string::npos);
 }
 
-// Every tr()/trf()/trn() text of the app has its Korean line (mkkit/StringsTest.h)
+// Every tr()/trf()/trn() text of the app has its line in every strings/<code>.txt (mkkit/StringsTest.h)
 void testTranslations() {
-    setLanguage("ko");
-    CHECK(mkkit::checkStrings(MKMANAGER_SOURCE_DIR "/src", &hasTranslation) == 0);
+    CHECK(mkkit::checkStrings(MKMANAGER_SOURCE_DIR "/src", MKMANAGER_SOURCE_DIR "/strings") == 0);
 }
 
 } // namespace

@@ -5,6 +5,8 @@
 #include "DesktopEntries.h"
 #include "ImageFile.h"
 #include "ManagerLogo.h"
+#include "kKoreanKitText.h" // generated (mkkit_embed_file)
+#include "kKoreanText.h"
 
 namespace mkmanager {
 
@@ -75,7 +77,9 @@ void App::init(const std::string& extraEngine, const std::string& userDir) {
     Engine probe;
     if (!extraEngine.empty() && readEngine(extraEngine, probe)) m_catalog.addEngine(extraEngine);
     reload();
-    setLanguage(m_catalog.language());
+    static constexpr auto text = [](const auto& bytes) { return std::string_view(reinterpret_cast<const char*>(bytes), sizeof(bytes)); };
+    mkkit::embedStrings({{"ko", text(kKoreanText)}, {"ko", text(kKoreanKitText)}}); // CMakeLists.txt says why
+    mkkit::loadLanguage();
     if (const int percent = std::atoi(readSetting("uiScale").c_str()); percent > 0) m_uiScale = static_cast<int>(mkkit::clampUiScale(static_cast<float>(percent) / 100.0f) * 100.0f + 0.5f);
     m_job.keepHistory(jobsFile());
     m_job.wake = [] {
@@ -304,7 +308,8 @@ void App::finishJob() {
     }
     if (what == "language" || what == "removelanguage") {
         m_installedLanguages = installedLanguages();
-        if (ok) setStatus(tr("Language packs changed. The editor shows them the next time it starts."), false);
+        mkkit::reloadStrings(); // the list above has the new one at once
+        if (ok) setStatus(tr("Language packs changed. The editor and the tools show them the next time they start."), false);
     }
     if (what == "tool") {
         const std::string tool = key.substr(what.size() + 1);

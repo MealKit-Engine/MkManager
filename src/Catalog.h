@@ -225,7 +225,6 @@ public:
     const std::vector<Project>& projects() const { return m_projects; }
     const std::vector<Engine>& engines() const { return m_engines; }
     const std::vector<Tool>& tools() const { return m_tools; }
-    const std::string& language() const { return m_language; }
 
     // Engine that opens the project: the folder in the engine line, or if absent the project folder or its nearest parent that is an engine (engine repo and its samples). nullptr if not found
     // When the engine line's folder isn't an engine here (a project made on another PC), an engine of the same MINOR as engineVersion:
@@ -256,7 +255,6 @@ private:
     std::vector<Project> m_projects;
     std::vector<Engine> m_engines;
     std::vector<Tool> m_tools;
-    std::string m_language = "ko";
 };
 
 } // namespace mkmanager

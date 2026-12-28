@@ -1,6 +1,6 @@
 # Packs MkManager as the one download users get (engine ROADMAP R2, docs/DECISIONS.md "Users download only MkManager"):
 #   scripts\package.ps1 [-Out <folder>]        (after build.bat)
-# Writes <Out>\mkmanager-<version>-windows-x64.zip (linux-x64 on Linux, PowerShell 7): MkManager.exe (MkManager), the icon font, install.ps1, LICENSE and SETUP.
+# Writes <Out>\mkmanager-<version>-windows-x64.zip (linux-x64 on Linux, PowerShell 7): MkManager.exe (MkManager), the fonts, strings/, install.ps1, LICENSE and SETUP.
 # On Linux "installs itself" puts the Manager in ~/.local/share/MealKit/manager with an application menu entry (icon MkManager.png beside the exe; no desktop icon).
 # Unzipped and run, the exe sees SETUP, installs itself into %LOCALAPPDATA%\MealKit\manager with a Start menu and a desktop
 # shortcut (install.ps1 self) and starts the installed copy. Prints the zip's size and SHA-256.
@@ -23,6 +23,7 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item $exe $stage
 Copy-Item (Join-Path $repo "third_party/fluent-icons/FluentSystemIcons-Regular.ttf") $stage # the icon font is loaded from beside the exe
 foreach ($font in "Pretendard-Regular.ttf", "Pretendard-SemiBold.ttf") { Copy-Item (Join-Path $repo "third_party/pretendard/$font") $stage } # the UI font, too
+Copy-Item -Recurse (Join-Path $build "strings") $stage # the language files, too
 Copy-Item (Join-Path $repo "third_party/pretendard/LICENSE") (Join-Path $stage "Pretendard-OFL.txt")
 if ($onLinux) { Copy-Item (Join-Path $repo "res/MkManager.png") $stage } # the .desktop entry's icon
 Copy-Item (Join-Path $repo "scripts/install.ps1") $stage
