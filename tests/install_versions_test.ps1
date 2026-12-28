@@ -1,5 +1,5 @@
 # Tests what scripts/install.ps1 does with versions: preview entries, a signed index, going back to a tool's version before, removing an engine, release
-# notes, packing a project; on Linux the Android tools from a made-up server. The downloads themselves: install_test.ps1
+# notes, packing a project, the Manager's own update in two halves; on Linux the Android tools from a made-up server. The downloads themselves: install_test.ps1
 #   pwsh -NoProfile -File tests/install_versions_test.ps1      (Windows: powershell -ExecutionPolicy Bypass -File tests\install_versions_test.ps1)
 $ErrorActionPreference = "Stop"
 $script:failed = 0
@@ -103,6 +103,71 @@ try {
         Check ((Install @("list", "-Index", $index)).Code -ne 0) "a changed one is refused"
     } finally { $env:MEALKIT_INDEX_TEST_KEY = $null }
 
+    # The Manager's own update: got ready first, put in place later. The made-up Manager only says its version
+    function Manager-Exe([string]$file, [string]$version) {
+        if ($onLinux) { [IO.File]::WriteAllText($file, "#!/bin/sh`necho MkManager $version`n"); & chmod +x $file; return }
+        # Windows PowerShell's own compiler; a program can't be made twice in one process under the same type name
+        $type = "M" + [Guid]::NewGuid().ToString("N")
+        $code = 'public class TYPE { public static void Main(string[] a) { if (a.Length > 0 && a[0] == "--wait") System.Threading.Thread.Sleep(60000); System.Console.WriteLine("MkManager VERSION"); } }'
+        Add-Type -OutputType ConsoleApplication -OutputAssembly $file -TypeDefinition $code.Replace("TYPE", $type).Replace("VERSION", $version)
+    }
+    function Manager-Package([string]$version, [string]$says) {
+        $folder = Join-Path $root "package-$version-$says"
+        New-Item -ItemType Directory -Force (Join-Path $folder "strings") | Out-Null
+        Manager-Exe (Join-Path $folder $exeName) $says
+        foreach ($name in "strings/ko.txt", "LICENSE", "SETUP") { [IO.File]::WriteAllText((Join-Path $folder $name), $version) }
+        $zip = "$folder.zip"
+        [IO.Compression.ZipFile]::CreateFromDirectory($folder, $zip)
+        return Entry $zip $version
+    }
+    function Manager-Index($entry, $previewEntry) {
+        $data = @{ format = 1; manager = @($entry); engines = @(); tools = @(); preview = @{ manager = @($previewEntry | Where-Object { $_ }) } }
+        [IO.File]::WriteAllText($index, ($data | ConvertTo-Json -Depth 6))
+    }
+    function Said { return (& (Join-Path $manager $exeName) --version | Out-String).Trim() }
+    $exeName = if ($onLinux) { "MkManager" } else { "MkManager.exe" }
+    $manager = Join-Path $root "manager"
+    $ready = Join-Path $manager ".update/ready.txt"
+    $korean = Join-Path $manager "strings/ko.txt"
+    $env:MEALKIT_UNINSTALL_KEY = "MkManager-versions-test"
+    New-Item -ItemType Directory (Join-Path $manager "strings") | Out-Null
+    Manager-Exe (Join-Path $manager $exeName) "1.0.0"
+    [IO.File]::WriteAllText($korean, "1.0.0")
+    $new = Manager-Package "1.1.0" "1.1.0"
+    Manager-Index $new (Manager-Package "1.2.0" "1.2.0")
+    Check ((Install @("apply", "-To", $manager)).Code -eq 1) "nothing to apply yet"
+    $r = Install @("stage", "-Index", $index, "-To", $manager)
+    Check ($r.Code -eq 0 -and $r.Output -match "staged`t1\.1\.0" -and [IO.File]::ReadAllText($ready) -eq "version 1.1.0`npreview 0`n") "ready for later: $($r.Output)"
+    Check ((Said) -eq "MkManager 1.0.0" -and [IO.File]::ReadAllText($korean) -eq "1.0.0") "and nothing replaced"
+    # Another open Manager keeps it waiting
+    $other = if ($onLinux) { Copy-Item /bin/sleep (Join-Path $manager "sleep"); Start-Process (Join-Path $manager "sleep") 60 -PassThru } # keeps its name: newer systems have one program for all of coreutils
+             else { Start-Process (Join-Path $manager $exeName) "--wait" -PassThru -WindowStyle Hidden }
+    try {
+        $r = Install @("apply", "-To", $manager, "-CallerPid", $PID)
+        Check (-not $other.HasExited) "the other program ran all the time"
+    } finally { if (-not $other.HasExited) { $other.Kill() }; [void]$other.WaitForExit(5000) }
+    Check ($r.Code -eq 3 -and (Said) -eq "MkManager 1.0.0" -and (Test-Path $ready)) "it waits for the other Manager: $($r.Output)"
+    # A file that can't be replaced: everything is as before
+    Move-Item (Join-Path $manager "strings") (Join-Path $root "strings-kept"); [IO.File]::WriteAllText((Join-Path $manager "strings"), "a file where a folder goes")
+    $r = Install @("apply", "-To", $manager)
+    Check ($r.Code -eq 1 -and (Said) -eq "MkManager 1.0.0" -and (Test-Path $ready) -and -not (Test-Path (Join-Path $manager "$exeName.new"))) "a failed swap keeps the old one: $($r.Output)"
+    Remove-Item -Force (Join-Path $manager "strings"); Move-Item (Join-Path $root "strings-kept") (Join-Path $manager "strings")
+    # Cut off in the middle: the old one still starts, and the next try goes through
+    [IO.File]::WriteAllText($korean, "1.1.0"); [IO.File]::WriteAllText((Join-Path $manager "$exeName.new"), "half")
+    $r = Install @("apply", "-To", $manager, "-CallerPid", $PID)
+    Check ($r.Code -eq 0 -and $r.Output -match "updated`t1\.1\.0" -and (Said) -eq "MkManager 1.1.0") "in place: $($r.Output)"
+    Check ([IO.File]::ReadAllText($korean) -eq "1.1.0" -and -not (Test-Path (Join-Path $manager ".update")) -and -not (Test-Path (Join-Path $manager "SETUP"))) "with its files, and nothing waits any more"
+    $r = Install @("stage", "-Index", $index, "-To", $manager, "-Preview")
+    Check ($r.Code -eq 0 -and [IO.File]::ReadAllText($ready) -eq "version 1.2.0`npreview 1`n") "a preview is marked: $($r.Output)"
+    # A package that is another version than the index says (or doesn't start) is never put in place
+    Manager-Index (Manager-Package "1.3.0" "1.1.0") $null
+    $r = Install @("stage", "-Index", $index, "-To", $manager)
+    Check ($r.Code -eq 4 -and -not (Test-Path (Join-Path $manager ".update")) -and -not (Test-Path (Join-Path $manager ".downloads"))) "one that doesn't run here: $($r.Output)"
+    # Both halves at once: [Update and Restart]
+    Manager-Index (Manager-Package "1.4.0" "1.4.0") $null
+    $r = Install @("update", "-Index", $index, "-To", $manager)
+    Check ($r.Code -eq 0 -and $r.Output -match "updated`t1\.4\.0" -and (Said) -eq "MkManager 1.4.0") "at once: $($r.Output)"
+
     # Release notes
     $notes = Join-Path $root "user/notes/v1-notes.md"
     [IO.File]::WriteAllText((Join-Path $root "notes.md"), "# New")
@@ -192,7 +257,10 @@ try {
             $listener.Stop(); $server.Stop()
         }
     }
-} finally { Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue }
+} finally {
+    if (-not $onLinux) { Remove-Item "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MkManager-versions-test" -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
+}
 if ($script:failed) { Write-Host "FAILED ($script:failed)"; exit 1 }
 Write-Host "PASS"
 exit 0

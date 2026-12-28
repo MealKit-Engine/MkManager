@@ -48,6 +48,9 @@ void App::readGitStates() {
 
 void App::focusGained() {
     if (ImGui::GetTime() - m_gitRead > 5.0) readGitStates();
+    // A window that stays open for days hears of new versions, too
+    constexpr Uint64 kReleasesAge = 6ull * 60 * 60 * 1000;
+    if (m_releasesFetched && !m_jobListsReleases && SDL_GetTicks() - m_releasesTime > kReleasesAge) m_releasesFetched = false;
 }
 
 // ------------------------------------------------------------------------------------------------- Last opened, tags

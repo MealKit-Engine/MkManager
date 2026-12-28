@@ -3,6 +3,7 @@
 // Helpers every part of mkmanager's App uses (App.cpp and App*.cpp: one file per area of the window).
 
 #include "App.h"
+#include "SelfUpdate.h"
 
 #include "Strings.h"
 #include "Theme.h"
@@ -109,6 +110,14 @@ inline void writeSetting(const std::string& key, const std::string& value) {
         if (line.rfind(key + " ", 0) != 0) lines.push_back(line);
     if (!value.empty()) lines.push_back(key + " " + value);
     writeList(file, lines);
+}
+
+// Settings > General: updates of the Manager itself (SelfUpdate.h)
+inline UpdateChoice updateChoice() { return {readSetting("autoUpdate") != "off", readSetting("previewReleases") == "on", readSetting("updateFailed")}; }
+// Runs from where the Manager installs itself, not from a build folder or a system package
+inline bool installedCopy() {
+    const char* base = SDL_GetBasePath();
+    return base && sameDirectory(base, managerFolder());
 }
 
 // A job for App::startJob. The key is what restartJob reads: jobKey({"tool", "MkAudio"})

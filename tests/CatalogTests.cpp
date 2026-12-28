@@ -13,6 +13,7 @@
 #include "Share.h"
 #include "Lfs.h"
 #include "Records.h"
+#include "SelfUpdate.h"
 #include "Sync.h"
 
 #include <mkkit/StringsTest.h>
@@ -902,6 +903,26 @@ void testDesktopEntries(const fs::path& root) {
 #endif
 }
 
+void testSelfUpdate(const fs::path& root) {
+    fs::create_directories(root / ".update");
+    CHECK(stagedUpdate(root.string()).version.empty()); // cut short: no ready.txt
+    std::ofstream(root / ".update" / "ready.txt", std::ios::binary) << "version 0.14.0\npreview 1\n";
+    const StagedUpdate staged = stagedUpdate(root.string());
+    CHECK(staged.version == "0.14.0" && staged.preview);
+
+    UpdateChoice choice;
+    CHECK(!shouldApply(staged, "0.13.0", choice)); // a preview nobody asked for
+    choice.previews = true;
+    CHECK(shouldApply(staged, "0.13.0", choice) && shouldApply(staged, "0.9.0", choice));
+    CHECK(!shouldApply(staged, "0.14.0", choice) && !shouldApply(staged, "0.15.0", choice) && !shouldApply({}, "0.13.0", choice));
+    CHECK(shouldStage("0.14.1", staged, "0.13.0", choice) && !shouldStage("0.14.0", staged, "0.13.0", choice)); // the second is there already
+    CHECK(!shouldStage("0.13.0", {}, "0.13.0", choice) && !shouldStage("", {}, "0.13.0", choice));
+    choice.failed = "0.14.0";
+    CHECK(!shouldApply(staged, "0.13.0", choice) && !shouldStage("0.14.0", {}, "0.13.0", choice) && shouldStage("0.14.1", {}, "0.13.0", choice));
+    choice = {false, true, {}};
+    CHECK(!shouldApply(staged, "0.13.0", choice) && !shouldStage("0.14.0", {}, "0.13.0", choice));
+}
+
 // A failed script has to be seen as failed
 void testRunProcess() {
 #ifdef _WIN32
@@ -1084,6 +1105,7 @@ int main() {
     testGitState(root / "gitstate");
     testDiskUse(root / "diskuse");
     testExports(root / "exports");
+    testSelfUpdate(root / "selfupdate");
     fs::remove_all(root, ec);
     std::printf(g_failures ? "FAILED (%d)\n" : "PASS\n", g_failures);
     return g_failures ? 1 : 0;

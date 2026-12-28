@@ -92,6 +92,7 @@ void App::init(const std::string& extraEngine, const std::string& userDir) {
         wake.type = SDL_EVENT_USER; // an idle window redraws and sees the result without a mouse move
         SDL_PushEvent(&wake);
     };
+    m_update.wake = m_job.wake;
     const std::string location = defaultProjectLocation();
     std::snprintf(m_newLocation, sizeof(m_newLocation), "%s", location.c_str());
     std::snprintf(m_buildCache, sizeof(m_buildCache), "%s", buildCache().c_str());
@@ -132,15 +133,19 @@ void App::frame() {
             m_toolchain = parseToolchain(m_job.output());
         } else if (m_jobListsReleases) { // release list: shows in the [Engines] tab
             m_jobListsReleases = false;
-            m_releaseOutput = m_job.output();
-            readReleases();
-            writeAvailableToolsFile();
-            m_releasesError = m_job.exitCode() != 0 ? m_job.output() : std::string();
+            if (m_job.exitCode() == 0 || m_releaseOutput.empty()) { // without a connection the list from before stays
+                m_releaseOutput = m_job.output();
+                readReleases();
+                writeAvailableToolsFile();
+                m_releasesError = m_job.exitCode() != 0 ? m_job.output() : std::string();
+            }
+            if (m_job.exitCode() == 0) stageUpdate();
         } else if (!finishQuietJob()) {
             finishJob();
         }
     }
     m_job.startNext(); // installs that waited for it
+    takeStagedUpdate();
     if (!m_toolchainRequested && !m_job.running()) {
         m_toolchainRequested = true;
         if (m_job.start(quietJob(tr("Toolchain check"), powershellArgs(installerScript(), {"check"})))) m_jobChecksToolchain = true;
@@ -154,6 +159,7 @@ void App::frame() {
     // Release list at start too: the [Projects] tab offers the engine a project is missing
     if (!m_releasesFetched && !m_job.running() && !releaseIndex().empty()) {
         m_releasesFetched = true;
+        m_releasesTime = SDL_GetTicks();
         if (m_job.start(quietJob(tr("Engine list"), powershellArgs(installerScript(), {"list", "-Index", releaseIndex()})))) m_jobListsReleases = true;
     }
     if (!m_askEngine.empty() && m_releasesFetched && !m_jobListsReleases) {
@@ -330,10 +336,11 @@ void App::finishJob() {
     }
     if (what == "update") { // new files are in place: start the new Manager and quit this one
         std::string error;
-        if (ok && launchDetached({mkcontract::joinPath(mkcontract::joinPath(userDirectory(), "manager"), std::string("MkManager") + kExeSuffix)}, error))
+        if (ok && launchDetached({mkcontract::joinPath(mkcontract::joinPath(userDirectory(), "manager"), std::string("MkManager") + kExeSuffix), "--updated"}, error))
             quitRequested = true;
         else if (ok)
             setStatus(trf("Updated, but the new Manager didn't start: %s", error.c_str()), true);
+        m_stagedVersion = stagedUpdate().version;
     }
     if (what == "language" || what == "removelanguage") {
         m_installedLanguages = installedLanguages();
@@ -393,6 +400,7 @@ void App::finishJob() {
 }
 
 App::~App() {
+    m_update.stop(); // the download goes on from there the next time
     stopSize();
     for (auto& [folder, texture] : m_icons)
         if (texture) SDL_DestroyTexture(texture);
@@ -654,7 +662,7 @@ void App::header() {
         if (m_jobFailed) draw->AddCircleFilled(ImVec2(box.x + button - 5.0f * dpi, box.y + 5.0f * dpi), 3.0f * dpi, ImGui::GetColorU32(theme::danger()));
     }
 
-    // Settings: the tooltip is only its shortcut; a dot while a newer Manager waits (Settings > General has [Update and Restart])
+    // Settings: the tooltip is only its shortcut; a dot while a newer Manager waits (Settings > General has the button)
     const ImVec2 gear(origin.x + width - inset - button + 4.0f * dpi, origin.y + 3.0f * dpi);
     ImGui::SetCursorScreenPos(gear);
     if (ImGui::InvisibleButton("##settings", ImVec2(button, button))) {
@@ -663,7 +671,7 @@ void App::header() {
     }
     if (ImGui::IsItemHovered()) draw->AddRectFilled(gear, ImVec2(gear.x + button, gear.y + button), ImGui::GetColorU32(theme::gray(3)), theme::kFieldRounding);
     const std::string settingsKeys = m_shell.commands.shortcutOf("Settings");
-    if (managerUpdateAvailable()) ImGui::SetItemTooltip("%s\n%s", settingsKeys.c_str(), trf("MkManager %s is available.", m_managerRelease.version.c_str()).c_str());
+    if (managerUpdateAvailable()) ImGui::SetItemTooltip("%s\n%s", settingsKeys.c_str(), managerUpdateText().c_str());
     else ImGui::SetItemTooltip("%s", settingsKeys.c_str());
     {
         const char* glyph = iconFont ? kIconSettings : "*";
