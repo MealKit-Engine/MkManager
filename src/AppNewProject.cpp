@@ -146,6 +146,50 @@ static void fieldLabel(const char* label) {
     ImGui::TextColored(theme::gray(11), "%s", label);
 }
 
+// Source modules to start with, from the registry list of the chosen engine. The engine's own modules aren't here: every project starts with the standard
+// ones. sample: the sample game the project is a copy of, whose modules come with it
+void App::modulePicker(const Engine& engine, const std::string& sample, float width) {
+    fieldLabel(tr("Modules"));
+    const auto found = m_moduleLists.find(engine.directory);
+    if (found == m_moduleLists.end()) {
+        if (!m_job.running())
+            m_job.start(quietJob(tr("Module list"), powershellArgs(pathJoin(engine.directory, "tools/module.ps1"), {"search", "-Tsv"}), jobKey({"modules", engine.directory})));
+        ImGui::TextDisabled("%s", tr("Reading..."));
+        return;
+    }
+    const mkcontract::ModuleList& list = found->second;
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    if (!list.error.empty()) {
+        ImGui::TextColored(theme::warning(), "%s", tr("The module list could not be read. Modules can be added later in the editor."));
+        ImGui::PopTextWrapPos();
+        ImGui::SetItemTooltip("%s", list.error.c_str());
+        if (actionButton(kIconRefresh, tr("Try Again"))) m_moduleLists.erase(found);
+        return;
+    }
+    bool any = false;
+    for (const mkcontract::RegistryModule& m : list.registry) {
+        if (m.version.empty() || mkcontract::hasTag(m.tags, "engine")) continue;
+        any = true;
+        const bool comes = !sample.empty() && mkcontract::pathExists(pathJoin(engine.directory, "samples/" + sample + "/modules/" + m.name));
+        bool on = comes || m_newModules.count(m.name) > 0;
+        ImGui::BeginDisabled(comes);
+        if (checkbox(((m.title.empty() ? m.name : m.title) + "##" + m.name).c_str(), &on)) {
+            if (on) m_newModules.insert(m.name);
+            else m_newModules.erase(m.name);
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s %s\n%s", m.name.c_str(), m.version.c_str(), comes ? tr("Comes with this template") : tr("Its page in modules/ says how to connect it to the game"));
+        ImGui::Indent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
+        ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
+        ImGui::TextDisabled("%s", m.summary.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::Unindent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
+    }
+    if (!any) ImGui::TextDisabled("%s", tr("No modules for this engine yet."));
+    ImGui::PopTextWrapPos();
+}
+
 // New Project, laid out like the Unity Hub / Unreal project browser: the template gallery on the left, the chosen template's
 // preview with the project settings on the right, and [Create Project] always visible at the bottom right
 void App::newProjectPopup() {
@@ -270,6 +314,9 @@ void App::newProjectPopup() {
         ImGui::InputTextWithHint("##repo", tr("git address or folder of a sample repo"), m_newSampleRepo, sizeof(m_newSampleRepo));
     }
 
+    const std::string sample = m_newTemplate < cardCount ? templates.cards[static_cast<size_t>(m_newTemplate)].sample : std::string();
+    if (!engines.empty() && templates.modules) modulePicker(engines[m_newEngine], sample, fieldWidth);
+
     // Focusing the name field scrolls the panel to it; keep the preview in view for the first frames instead
     static int topFrames = 0;
     if (appearing) topFrames = 3;
@@ -303,7 +350,16 @@ void App::newProjectPopup() {
         std::vector<std::string> args = {"-Name", m_newName, "-Path", m_newLocation};
         if (repoMode) args.insert(args.end(), {"-Template", m_newSampleRepo});
         else if (m_newTemplate > 0 && m_newTemplate < cardCount) args.insert(args.end(), {"-Template", templates.cards[m_newTemplate].id});
-        runScript(tr("New project"), pathJoin(engine.directory, "tools/new_project.ps1"), args, target);
+        std::string modules;
+        const auto list = m_moduleLists.find(engine.directory);
+        if (templates.modules && list != m_moduleLists.end())
+            for (const mkcontract::RegistryModule& m : list->second.registry) // in the list's order, only what this engine has
+                if (!m.version.empty() && m_newModules.count(m.name) > 0 &&
+                    (sample.empty() || !mkcontract::pathExists(pathJoin(engine.directory, "samples/" + sample + "/modules/" + m.name))))
+                    modules += (modules.empty() ? "" : ",") + m.name;
+        if (!modules.empty()) args.insert(args.end(), {"-Modules", modules});
+        if (startJob(jobSpec(tr("New project"), powershellArgs(pathJoin(engine.directory, "tools/new_project.ps1"), args), mkkit::StopMode::None, "newproject"))) m_jobAdd = target;
+        m_newModules.clear();
         close = true;
     }
     ImGui::EndDisabled();

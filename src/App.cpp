@@ -29,6 +29,10 @@ void App::buildCommands(const std::string& userDir) {
          .keysApply = list},
         {.name = trn("Sync"), .enabled = onSelected, .run = [this, selected] { if (const Project* p = selected()) requestRow(p->directory, RowAction::Sync); },
          .section = trn("Edit")},
+        {.name = trn("Build & Export..."), .enabled = onSelected, .run = [this, selected] { if (const Project* p = selected()) requestRow(p->directory, RowAction::Export); },
+         .section = trn("Edit")},
+        {.name = trn("Change Engine..."), .enabled = [selected, onSelected] { return onSelected() && !selected()->engine.empty(); },
+         .run = [this, selected] { if (const Project* p = selected()) requestRow(p->directory, RowAction::ChangeEngine); }, .section = trn("Edit")},
         {.name = trn("Rename"), .chord = kRename, .enabled = [this, selected, idle] { return selected() && idle() && canRename(*selected()); },
          .run = [this, selected] { if (const Project* p = selected()) startRename(*p); }, .section = trn("Edit"), .keysApply = list},
         {.name = trn("Remove from List"), .chord = kDelete, .enabled = [selected] { return selected() != nullptr; },
@@ -81,6 +85,7 @@ void App::init(const std::string& extraEngine, const std::string& userDir) {
     mkkit::embedStrings({{"ko", text(kKoreanText)}, {"ko", text(kKoreanKitText)}}); // CMakeLists.txt says why
     mkkit::loadLanguage();
     if (const int percent = std::atoi(readSetting("uiScale").c_str()); percent > 0) m_uiScale = static_cast<int>(mkkit::clampUiScale(static_cast<float>(percent) / 100.0f) * 100.0f + 0.5f);
+    m_previewReleases = readSetting("previewReleases") == "on";
     m_job.keepHistory(jobsFile());
     m_job.wake = [] {
         SDL_Event wake{};
@@ -97,6 +102,16 @@ void App::reload() {
     m_catalog.load(m_extraEngine);
     m_installedLanguages = installedLanguages();
     m_gitFolders.clear();
+    m_records.load();
+    m_opened.clear();
+    for (const Project& p : m_catalog.projects()) {
+        const ProjectRecord* r = m_records.find(p.directory);
+        m_opened[p.directory] = std::max(r ? r->opened : 0, p.valid ? lastLive(p.directory) : 0);
+    }
+    m_skippedTools.clear();
+    for (const Tool& t : m_catalog.tools())
+        if (const std::string v = readSetting("skippedTool." + t.name); !v.empty()) m_skippedTools[t.name] = v;
+    readGitStates();
     if (syncDesktopEntries && syncLinuxDesktopEntries(m_catalog, currentExecutablePath())) {
         const std::string appsDir = desktopApplicationsFolder();
         if (!appsDir.empty()) {
@@ -117,13 +132,11 @@ void App::frame() {
             m_toolchain = parseToolchain(m_job.output());
         } else if (m_jobListsReleases) { // release list: shows in the [Engines] tab
             m_jobListsReleases = false;
-            m_releases = parseReleaseList(m_job.output());
-            m_managerRelease = parseManagerRelease(m_job.output());
-            m_toolReleases = parseToolReleases(m_job.output());
-            m_languageReleases = parseLanguageReleases(m_job.output());
+            m_releaseOutput = m_job.output();
+            readReleases();
             writeAvailableToolsFile();
             m_releasesError = m_job.exitCode() != 0 ? m_job.output() : std::string();
-        } else {
+        } else if (!finishQuietJob()) {
             finishJob();
         }
     }
@@ -144,7 +157,7 @@ void App::frame() {
         if (m_job.start(quietJob(tr("Engine list"), powershellArgs(installerScript(), {"list", "-Index", releaseIndex()})))) m_jobListsReleases = true;
     }
     if (!m_askEngine.empty() && m_releasesFetched && !m_jobListsReleases) {
-        for (const Release& r : m_releases)
+        for (const Release& r : std::vector<Release>(m_releases))
             if (r.version == m_askEngine) requestEngineInstall(r);
         m_askEngine.clear();
     }
@@ -161,12 +174,16 @@ void App::toolchainBanner() {
         ImGui::SameLine();
         ImGui::BeginDisabled(m_job.running());
 #ifdef _WIN32
-        if (actionButton(kIconDownload, tr("Install git"), true)) startSetup("git");
-        ImGui::SameLine();
+        const bool canInstall = true;
 #else
-        ImGui::TextDisabled("%s", kInstallToolsCommand);
-        ImGui::SameLine();
+        const bool canInstall = !m_toolchain.installCommand.empty();
 #endif
+        if (canInstall) {
+            if (actionButton(kIconDownload, tr("Install git"), true, m_toolchain.installCommand.empty() ? nullptr : m_toolchain.installCommand.c_str())) startSetup("git");
+        } else {
+            ImGui::TextDisabled("%s", kInstallToolsCommand);
+        }
+        ImGui::SameLine();
         if (iconButton(kIconRefresh, tr("Check Again"))) m_toolchainRequested = false;
         ImGui::EndDisabled();
         ImGui::Separator();
@@ -178,17 +195,23 @@ void App::toolchainBanner() {
 #else
     ImGui::TextUnformatted(tr("Install a C++ compiler, CMake and Ninja, from a terminal:"));
 #endif
-    static char line[256];
-    std::snprintf(line, sizeof(line), "%s", kInstallToolsCommand);
+    const std::string command = m_toolchain.installCommand.empty() ? kInstallToolsCommand : m_toolchain.installCommand; // Linux: of this system's package manager
+    static char line[512];
+    std::snprintf(line, sizeof(line), "%s", command.c_str());
     ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Check Again ").x * 2.6f);
     ImGui::InputText("##winget", line, sizeof(line), ImGuiInputTextFlags_ReadOnly);
     ImGui::SameLine();
-    if (iconButton(kIconCopy, tr("Copy"))) SDL_SetClipboardText(kInstallToolsCommand);
+    if (iconButton(kIconCopy, tr("Copy"))) SDL_SetClipboardText(command.c_str());
     ImGui::SameLine();
     ImGui::BeginDisabled(m_job.running());
 #ifdef _WIN32
     if (actionButton(kIconDownload, tr("Install"), true, tr("Installs Visual Studio Build Tools with C++ through winget; Windows asks for permission."))) startSetup("compiler");
     ImGui::SameLine();
+#else
+    if (!m_toolchain.installCommand.empty()) {
+        if (actionButton(kIconDownload, tr("Install"), true, tr("Installs them with this system's package manager; it asks for your password."))) startSetup("compiler");
+        ImGui::SameLine();
+    }
 #endif
     if (iconButton(kIconRefresh, tr("Check Again"))) m_toolchainRequested = false;
     ImGui::EndDisabled();
@@ -285,6 +308,11 @@ void App::finishJob() {
     if (!ok && canRestart(m_job.key())) m_resumeKey = m_job.key();
     const std::string key = m_job.key();
     const std::string what = key.substr(0, key.find('\t'));
+    const auto word = [&key](int n) { // the key's words after the first
+        size_t from = 0;
+        for (; n > 0 && from != std::string::npos; --n) from = key.find('\t', from == 0 ? 0 : from + 1);
+        return from == std::string::npos ? std::string() : key.substr(from + 1, key.find('\t', from + 1) - from - 1);
+    };
     if (ok && !m_jobAdd.empty()) {
         m_catalog.addRecent(m_jobAdd);
         m_selected = normalizeDirectory(m_jobAdd);
@@ -293,6 +321,7 @@ void App::finishJob() {
     if (!m_jobMoveFrom.empty()) {
         if (ok) {
             m_catalog.replaceProject(m_jobMoveFrom, m_jobMoveTo);
+            m_records.moved(m_jobMoveFrom, m_jobMoveTo);
             m_selected = normalizeDirectory(m_jobMoveTo);
             setStatus(trf("Moved to %s", m_jobMoveTo.c_str()), false);
         }
@@ -327,10 +356,44 @@ void App::finishJob() {
         const std::string folder = installedFolder(m_job.output());
         if (ok && !folder.empty()) m_catalog.addEngine(folder);
     }
+    if (what == "removeengine" && ok) {
+        m_catalog.removeEngine(word(1));
+        if (sameDirectory(m_extraEngine, word(1))) m_extraEngine.clear();
+    }
+    if (what == "tool" && ok) writeSetting("skippedTool." + word(1), {});
+    if (what == "toolback" && ok) writeSetting("skippedTool." + word(1), word(2)); // not offered again; a newer one is
+    if (what == "changeengine") finishEngineChange(ok);
+    if (what == "archive" && ok) {
+        setStatus(trf("Archived to %s", word(1).c_str()), false);
+        m_statusFolder = std::filesystem::path(mkcontract::pathOf(word(1))).parent_path().string();
+        if (const std::string project = word(2); !project.empty()) m_catalog.removeRecent(project);
+    }
+    if (what == "export" && ok) {
+        if (const std::string folder = exportedFolder(m_job.output()); !folder.empty()) {
+            setStatus(trf("Exported to %s", folder.c_str()), false);
+            m_statusFolder = folder;
+        }
+    }
+    if (what == "newproject" && ok && m_job.output().find("could not add the module") != std::string::npos) {
+        setStatus(tr("The project is made, but a module could not be added. The editor's Modules window can add it."), true);
+        m_jobOutput = m_job.output();
+    }
     reload();
+    // The engine picked in [Change Engine] is here now: back to that window, which shows what changes
+    if (what == "engine" && !m_changeAfterInstall.empty()) {
+        const std::string waiting = std::exchange(m_changeAfterInstall, {}), folder = waiting.substr(0, waiting.find('\t'));
+        if (ok && waiting == folder + "\t" + word(1))
+            for (const Project& p : m_catalog.projects())
+                if (sameDirectory(p.directory, folder)) {
+                    openEngineChange(p);
+                    for (const Engine& e : m_catalog.engines())
+                        if (e.version == word(1)) m_changeEngine = e.directory;
+                }
+    }
 }
 
 App::~App() {
+    stopSize();
     for (auto& [folder, texture] : m_icons)
         if (texture) SDL_DestroyTexture(texture);
     if (m_managerLogo) SDL_DestroyTexture(m_managerLogo);
@@ -401,6 +464,7 @@ void App::setStatus(const std::string& text, bool error) {
     m_statusError = error;
     m_statusTime = ImGui::GetTime();
     m_resumeKey.clear();
+    m_statusFolder.clear();
 }
 
 // The status strip shows only while a job the user started runs (the start-up toolchain check and release list stay silent),
@@ -408,7 +472,7 @@ void App::setStatus(const std::string& text, bool error) {
 bool App::statusVisible() const {
     if (m_job.running()) return !m_job.quiet() || !m_job.waiting().empty();
     if (m_status.empty()) return false;
-    return m_statusError || !m_resumeKey.empty() || ImGui::GetTime() - m_statusTime < 4.0;
+    return m_statusError || !m_resumeKey.empty() || !m_statusFolder.empty() || ImGui::GetTime() - m_statusTime < 4.0;
 }
 
 bool App::managerUpdateAvailable() const {
@@ -464,6 +528,14 @@ void App::drawWindow() {
     loginWaitDialog();
     settingsPopup();
     engineInstallPopup();
+    engineRemovePopup();
+    engineChangeDialog();
+    duplicateDialog();
+    archiveDialog();
+    tagsDialog();
+    sizeDialog();
+    exportDialog();
+    notesDialog();
     modsDialog();
     renamePopup();
     movePopup();
@@ -779,6 +851,13 @@ void App::projectMenu(const Project& p, bool busy) {
     ImGui::EndDisabled();
     openWithMenu(p);
     ImGui::Separator();
+    ImGui::BeginDisabled(busy || !p.valid || !m_catalog.engineFor(p));
+    if (ImGui::MenuItem(tr("Build & Export..."))) requestRow(p.directory, RowAction::Export);
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(busy || !p.valid || p.engine.empty()); // the engine's own samples have no engine line: they go with it
+    if (ImGui::MenuItem(tr("Change Engine..."))) requestRow(p.directory, RowAction::ChangeEngine);
+    ImGui::EndDisabled();
+    ImGui::Separator();
     ImGui::BeginDisabled(!p.valid);
     if (ImGui::MenuItem(tr("Show Folder"))) SDL_OpenURL(("file:///" + p.directory).c_str());
     ImGui::EndDisabled();
@@ -794,6 +873,13 @@ void App::projectMenu(const Project& p, bool busy) {
     } else if (ImGui::MenuItem(tr("Find Folder..."))) {
         pickFolder(4, p.directory);
     }
+    ImGui::BeginDisabled(busy || !canRename(p)); // the copy gets its name from the same engine script
+    if (ImGui::MenuItem(tr("Duplicate..."))) requestRow(p.directory, RowAction::Duplicate);
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(!p.valid);
+    if (ImGui::MenuItem(tr("Archive..."))) requestRow(p.directory, RowAction::Archive);
+    if (ImGui::MenuItem(tr("Size on Disk..."))) requestRow(p.directory, RowAction::Size);
+    ImGui::EndDisabled();
     ImGui::Separator();
     ImGui::BeginDisabled(!p.valid);
     if (ImGui::MenuItem(tr("Change Icon..."))) pickIcon(p.directory);
@@ -805,6 +891,7 @@ void App::projectMenu(const Project& p, bool busy) {
     if (ImGui::MenuItem(tr("Use Default Icon"))) resetIcon(p.directory);
     ImGui::EndDisabled();
     ImGui::Separator();
+    if (ImGui::MenuItem(tr("Tags..."))) requestRow(p.directory, RowAction::Tags);
     if (ImGui::MenuItem(tr("Favorite"), nullptr, p.favorite)) {
         m_pendingFavorite = p.directory;
         m_pendingFavoriteOn = !p.favorite;
@@ -841,7 +928,7 @@ void App::projectsTab() {
     }
 
     int shown = 0;
-    for (const Project& p : projects) shown += (containsNoCase(p.name, m_search) || containsNoCase(p.directory, m_search)) ? 1 : 0;
+    for (const Project& p : projects) shown += matchesList(p) ? 1 : 0;
     const char* sorts[] = {tr("Recent"), tr("Name"), tr("Modified"), tr("Created")};
     const int sortColumns[] = {-1, 1, 4, 3}; // m_sortColumn: -1 recent order, 1 name, 4 modified, 3 created
     const int sortIndex = m_sortColumn < 0 ? 0 : m_sortColumn == 1 ? 1 : m_sortColumn == 4 ? 2 : 3;
@@ -877,7 +964,8 @@ void App::projectsTab() {
     if (actionButton(kIconAdd, tr("New Project"), true, m_shell.commands.shortcutOf("New Project").c_str())) m_openNew = true;
     ImGui::EndDisabled();
     ImGui::Dummy(ImVec2(0, 2.0f));
-    if (missing + temp > 0 && !m_search[0]) {
+    tagFilterRow();
+    if (missing + temp > 0 && !m_search[0] && m_tagFilter.empty()) {
         // One quiet line, not a red warning: these are leftovers, not something wrong with the user's games
         std::string what;
         if (missing > 0) what = trf("folder gone %d", missing);
@@ -918,7 +1006,7 @@ void App::projectsTab() {
         m_pendingAction.clear();
         for (const Project& p : m_catalog.projects()) {
             if (!sameDirectory(p.directory, folder)) continue;
-            if (!p.valid && action != RowAction::Locate) break; // a missing project can only be found again
+            if (!p.valid && action != RowAction::Locate && action != RowAction::Tags) break; // a missing project can only be found again
             if (action == RowAction::Open) openProject(p);
             else if (action == RowAction::Sync) startSync(p);
             else if (action == RowAction::Share) {
@@ -956,15 +1044,18 @@ void App::projectsTab() {
                 m_openLocks = true;
                 startLocksJob(LocksJob::List, {"--locks", p.directory});
             }
-            else if (action == RowAction::Upgrade) {
-                if (const Engine* engine = m_catalog.engineFor(p))
-                    runScript(tr("Upgrade"), pathJoin(engine->directory, "tools/upgrade_project.ps1"), {"-Project", p.directory});
-            } else if (action == RowAction::Locate) {
+            else if (action == RowAction::ChangeEngine) openEngineChange(p);
+            else if (action == RowAction::Duplicate) openDuplicate(p);
+            else if (action == RowAction::Archive) openArchive(p);
+            else if (action == RowAction::Tags) openTags(p);
+            else if (action == RowAction::Size) openSize(p);
+            else if (action == RowAction::Export) openExport(p);
+            else if (action == RowAction::Locate) {
                 pickFolder(4, p.directory);
             } else if (action == RowAction::FindEngine) {
                 pickFolder(8, p.directory);
             } else if (action == RowAction::InstallEngine) {
-                if (const Release* release = Catalog::releaseFor(p, m_releases)) requestEngineInstall(*release);
+                if (const Release* release = releaseFor(p)) requestEngineInstall(*release);
             }
             break;
         }

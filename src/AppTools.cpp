@@ -108,7 +108,9 @@ void App::writeAvailableToolsFile() {
 }
 
 bool App::toolUpdatable(const ToolRowView& row) const {
-    return row.installed && row.release && row.matches && versionLess(row.installed->version, row.release->version);
+    if (!row.installed || !row.release || !row.matches || !versionLess(row.installed->version, row.release->version)) return false;
+    const auto skipped = m_skippedTools.find(row.name); // the user went back from it: the next one is offered again
+    return skipped == m_skippedTools.end() || versionLess(skipped->second, row.release->version);
 }
 
 // Installs one tool from the release index, behind the running job if there is one. after: key of the engine install it comes with
@@ -117,7 +119,7 @@ void App::installTool(const std::string& name, const std::string& after) {
     for (const ToolRowView& row : toolRows())
         if (row.name == name && row.release) version = row.release->version;
     mkkit::JobSpec job = jobSpec(trf("Install %s %s", name.c_str(), version.c_str()),
-                                 powershellArgs(installerScript(), {"tool", "-Index", releaseIndex(), "-Name", name, "-Root", toolsRoot()}), mkkit::StopMode::Ask,
+                                 powershellArgs(installerScript(), withPreview({"tool", "-Index", releaseIndex(), "-Name", name, "-Root", toolsRoot()})), mkkit::StopMode::Ask,
                                  jobKey({"tool", name}));
     job.after = after;
     queueJob(std::move(job));
@@ -460,7 +462,19 @@ void App::toolCard(const ToolRowView& row, ImVec2 pos, ImVec2 size, const std::s
         if (ImGui::BeginPopup("##more")) {
             if (kind == Kind::Open && ImGui::MenuItem(iconLabel(kIconLaunch, tr("Open without a project")).c_str())) launchTool(*row.installed, {});
             if (ImGui::MenuItem(iconLabel(kIconFolderOpen, tr("Show Folder")).c_str())) SDL_OpenURL(("file:///" + row.installed->folder).c_str());
+            if (row.release && !row.release->notes.empty() && ImGui::MenuItem(iconLabel(kIconOutput, trf("What's New in %s", row.release->version.c_str()).c_str()).c_str()))
+                showNotes(row.name + " " + row.release->version, row.release->notes);
             const bool ours = sameDirectory(row.installed->folder, pathJoin(toolsRoot(), row.name));
+            ImGui::BeginDisabled(busy);
+            // The version before stays beside the installed one, and so does a newer one after going back
+            if (const std::string before = ours ? previousToolVersion(row.name) : std::string(); !before.empty() && before != row.installed->version) {
+                const bool newer = versionLess(row.installed->version, before);
+                if (ImGui::MenuItem(iconLabel(newer ? kIconSync : kIconBack, trf(newer ? "Switch to %s" : "Go Back to %s", before.c_str()).c_str()).c_str())) goBack(row.name);
+            }
+            if (row.release && row.matches && !toolUpdatable(row) && versionLess(row.installed->version, row.release->version) &&
+                ImGui::MenuItem(iconLabel(kIconSync, trf("Update to %s", row.release->version.c_str()).c_str()).c_str()))
+                installTool(row.name);
+            ImGui::EndDisabled();
             ImGui::BeginDisabled(busy || !ours);
             if (ImGui::MenuItem(iconLabel(kIconRemove, tr("Uninstall...")).c_str())) m_confirmUninstall = row.name;
             ImGui::EndDisabled();

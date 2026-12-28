@@ -74,6 +74,27 @@ inline std::string installerScript() {
     return pathJoin(base ? base : "", "install.ps1");
 }
 
+// This program, to run its own commands (--sync, --share ...) as jobs
+inline std::string managerExe() {
+    const char* base = SDL_GetBasePath();
+    return pathJoin(base ? base : "", std::string("MkManager") + kExeSuffix);
+}
+
+inline std::string trimmedCopy(const char* text) {
+    std::string out = text;
+    while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) out.pop_back();
+    size_t start = 0;
+    while (start < out.size() && std::isspace(static_cast<unsigned char>(out[start]))) ++start;
+    return out.substr(start);
+}
+
+inline std::string folderName(const std::string& directory) {
+    std::string name = directory;
+    while (!name.empty() && (name.back() == '/' || name.back() == '\\')) name.pop_back();
+    const size_t slash = name.find_last_of("/\\");
+    return slash == std::string::npos ? name : name.substr(slash + 1);
+}
+
 // manager_settings.txt: one "key value" per line; a key keeps its line when another is changed
 inline std::string readSetting(const std::string& key) {
     for (const std::string& line : readList(pathJoin(userDirectory(), "manager_settings.txt")))
@@ -105,8 +126,8 @@ inline mkkit::JobSpec jobSpec(std::string label, std::vector<std::string> args, 
     return spec;
 }
 // The app's own errands: no strip, and not in the list of finished jobs
-inline mkkit::JobSpec quietJob(std::string label, std::vector<std::string> args) {
-    mkkit::JobSpec spec = jobSpec(std::move(label), std::move(args));
+inline mkkit::JobSpec quietJob(std::string label, std::vector<std::string> args, std::string key = {}) {
+    mkkit::JobSpec spec = jobSpec(std::move(label), std::move(args), mkkit::StopMode::None, std::move(key));
     spec.quiet = true;
     return spec;
 }

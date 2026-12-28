@@ -71,6 +71,8 @@ std::vector<Release> parseReleaseList(const std::string& output) {
         r.url = f[3];
         r.sha256 = f[4];
         if (f.size() > 5 && !f[5].empty()) r.platform = f[5];
+        if (f.size() > 6) r.notes = f[6];
+        if (f.size() > 7) r.preview = f[7] == "preview";
         if (r.platform != kPlatform) continue;
         out.push_back(std::move(r));
     }
@@ -100,6 +102,8 @@ std::vector<ToolRelease> parseToolReleases(const std::string& output) {
         if (f.size() > 8) t.summary = f[8];
         if (f.size() > 9) t.icon = f[9];
         if (f.size() > 10 && !f[10].empty()) t.platform = f[10];
+        if (f.size() > 11) t.notes = f[11];
+        if (f.size() > 12) t.preview = f[12] == "preview";
         if (t.platform != kPlatform) continue;
         out.push_back(std::move(t));
     }
@@ -200,15 +204,84 @@ bool isTempFolder(const std::string& directory) {
     return sameDirectory(dir.substr(0, root.size()), root) && (dir.size() == root.size() || dir[root.size()] == '\\' || dir[root.size()] == '/');
 }
 
-Release parseManagerRelease(const std::string& output) {
+Release parseManagerRelease(const std::string& output, bool preview) {
+    Release best;
     for (const std::string& line : lines(output)) {
         const std::vector<std::string> f = splitTabs(line);
         if (f.size() < 5 || f[0] != "manager" || f[1].empty() || f[3].empty()) continue;
         const std::string platform = f.size() > 5 && !f[5].empty() ? f[5] : std::string(kDefaultPlatform);
         if (platform != kPlatform) continue;
-        return Release{f[1], f[3], f[4], std::strtoull(f[2].c_str(), nullptr, 10), platform};
+        Release r{f[1], f[3], f[4], std::strtoull(f[2].c_str(), nullptr, 10), platform, f.size() > 6 ? f[6] : std::string(), f.size() > 7 && f[7] == "preview"};
+        if ((preview || !r.preview) && (best.version.empty() || versionLess(best.version, r.version))) best = std::move(r);
     }
-    return {};
+    return best;
+}
+
+std::string previousToolVersion(const std::string& name, const std::string& toolsFolder) {
+    const std::string manifest = joinPath(joinPath(joinPath(toolsFolder, ".previous"), name), "mealkit-tool.txt");
+    return pathExists(manifest) ? readKey(manifest, "version") : std::string();
+}
+
+bool installedByManager(const Engine& engine) { return pathExists(joinPath(engine.directory, "INSTALLED")); }
+
+std::vector<std::vector<const Release*>> releasesByMinor(const std::vector<Release>& releases) {
+    std::vector<const Release*> sorted;
+    for (const Release& r : releases) sorted.push_back(&r);
+    std::stable_sort(sorted.begin(), sorted.end(), [](const Release* a, const Release* b) { return versionLess(b->version, a->version); });
+    std::vector<std::vector<const Release*>> out;
+    for (const Release* r : sorted) {
+        if (out.empty() || minorOf(out.back().front()->version) != minorOf(r->version)) out.emplace_back();
+        out.back().push_back(r);
+    }
+    return out;
+}
+
+std::vector<NoteLine> parseNotes(const std::string& markdown) {
+    std::vector<NoteLine> out;
+    const auto plain = [](const std::string& text) {
+        std::string s;
+        for (size_t i = 0; i < text.size(); ++i) {
+            if (text[i] == '`' || (text[i] == '*' && i + 1 < text.size() && text[i + 1] == '*')) {
+                i += text[i] == '*' ? 1 : 0;
+                continue;
+            }
+            if (text[i] == '[') { // [words](address) shows its words
+                const size_t close = text.find("](", i), end = close == std::string::npos ? close : text.find(')', close);
+                if (end != std::string::npos && text.find('[', i + 1) > close) {
+                    s += text.substr(i + 1, close - i - 1);
+                    i = end;
+                    continue;
+                }
+            }
+            s += text[i];
+        }
+        return s;
+    };
+    for (const std::string& line : lines(markdown)) {
+        const size_t start = line.find_first_not_of(" \t");
+        if (start == std::string::npos) {
+            if (!out.empty() && out.back().kind != NoteLine::Kind::Space) out.push_back({NoteLine::Kind::Space, {}, 0});
+            continue;
+        }
+        const std::string text = line.substr(start);
+        const size_t marks = text.find_first_not_of('#');
+        if (text[0] == '#' && marks != std::string::npos && text[marks] == ' ')
+            out.push_back({marks == 1 ? NoteLine::Kind::Title : NoteLine::Kind::Heading, plain(text.substr(marks + 1)), 0});
+        else if (text.rfind("- ", 0) == 0 || text.rfind("* ", 0) == 0) out.push_back({NoteLine::Kind::Bullet, plain(text.substr(2)), static_cast<int>(start / 2)});
+        else out.push_back({NoteLine::Kind::Text, plain(text), 0});
+    }
+    return out;
+}
+
+std::string notesFile(const std::string& address) {
+    // ".../download/v0.9.72/release-notes.md" is v0.9.72-release-notes.md
+    const size_t last = address.find_last_of("/\\");
+    if (last == std::string::npos || last + 1 == address.size()) return {};
+    const size_t before = last == 0 ? std::string::npos : address.find_last_of("/\\", last - 1);
+    std::string name = address.substr(before == std::string::npos ? 0 : before + 1);
+    for (char& c : name)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-' && c != '_') c = '-';
+    return joinPath(joinPath(userDirectory(), "notes"), name);
 }
 
 std::string installedFolder(const std::string& output) {
@@ -253,9 +326,9 @@ bool setProjectKey(const std::string& projectDirectory, const std::string& key, 
     for (const std::string& line : lines(text)) {
         const size_t start = line.find_first_not_of(" \t\xEF\xBB\xBF");
         const bool isKey = start != std::string::npos && line.compare(start, key.size(), key) == 0 && line.size() > start + key.size() &&
-                           (line[start + key.size()] == ' ' || line[start + key.size()] == '\t');
-        if (isKey && !replaced) {
-            if (!value.empty()) out += line.substr(0, start) + key + " " + value + eol;
+                           (line[start + key.size()] == ' ' || line[start + key.size()] == '\t' || line[start + key.size()] == '=');
+        if (isKey && !replaced) { // the oldest projects have "key=value"
+            if (!value.empty()) out += line.substr(0, start) + key + (line[start + key.size()] == '=' ? "=" : " ") + value + eol;
             replaced = true;
         } else {
             out += line + eol;
@@ -350,6 +423,14 @@ Toolchain parseToolchain(const std::string& output) {
         } else if (f[0] == "dxc") {
             t.dxc = ok;
             t.dxcPath = path;
+        } else if (f[0] == "packages") {
+            t.installCommand = ok ? path : std::string();
+        } else if (f[0] == "web") {
+            t.web = {true, ok ? std::string() : path};
+        } else if (f[0] == "android") {
+            t.android = {true, ok ? std::string() : path};
+        } else if (f[0] == "windows") {
+            t.windows = {true, ok ? std::string() : path};
         }
     }
     return t;
