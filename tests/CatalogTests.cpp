@@ -411,6 +411,16 @@ void testTemplates(const fs::path& root) {
     CHECK(now.sampleRepos && now.cards.size() == 4 && now.cards[3].id == "coop" && now.cards[3].sample == "coop");
     CHECK(now.cards[0].sample == "sandbox" && now.cards[0].tag == "v0.1.0" && now.cards[0].commit == "abc" && now.cards[3].tag == "v0.2.0");
     CHECK(now.cards[3].preview.find("coop.png") != std::string::npos && now.cards[1].tag.empty());
+    CHECK(now.cards[3].title.empty() && now.cards[3].genre.empty());
+    // An engine with templates/templates.txt: the list decides, with texts by language; a sample that isn't locked is left out
+    std::ofstream(engine / "templates/templates.txt") << "# c\r\n@format templates 1\r\n\r\ntemplate arena\r\n  sample sandbox\r\n  genre Party\r\n  genre.ko \xED\x8C\x8C\xED\x8B\xB0\r\n"
+                                                         "  title Arena versus\r\n  summary Boxes, and: more\r\ntemplate empty\r\n  title Empty\r\n"
+                                                         "template racing\r\n  sample racing\r\n  genre Racing\r\ntemplate coop\r\n  sample coop\r\n  title Together\r\n";
+    const EngineTemplates listed = engineTemplates(engine.string());
+    CHECK(listed.sampleRepos && listed.cards.size() == 3 && listed.cards[0].id == "arena" && listed.cards[1].id == "empty" && listed.cards[2].id == "coop");
+    CHECK(listed.cards[0].tag == "v0.1.0" && !listed.cards[0].preview.empty() && listed.cards[1].sample.empty() && listed.cards[2].tag == "v0.2.0");
+    CHECK(TemplateCard::in(listed.cards[0].genre, "ko") == "\xED\x8C\x8C\xED\x8B\xB0" && TemplateCard::in(listed.cards[0].genre, "de") == "Party");
+    CHECK(TemplateCard::in(listed.cards[0].summary, "") == "Boxes, and: more" && TemplateCard::in(listed.cards[1].genre, "").empty());
 }
 
 static void testRepoFolderName() {

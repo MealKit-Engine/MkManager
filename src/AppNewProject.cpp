@@ -1,6 +1,11 @@
 // Manager window: templates and the New Project dialog.
 #include "AppShared.h"
 
+#include <mkkit/Form.h>
+
+#include <functional>
+#include <iterator>
+
 namespace mkmanager {
 SDL_Texture* App::templateTexture(const std::string& file) {
     auto found = m_icons.find(file);
@@ -17,7 +22,7 @@ SDL_Texture* App::templateTexture(const std::string& file) {
     return texture;
 }
 
-// Name and description of a built-in template card (the engine's templates and samples)
+// Name and description of a template of an engine without templates/templates.txt (before 0.9.74)
 static void templateTexts(const std::string& id, const char*& title, const char*& description) {
     if (id == "empty") {
         title = tr("Empty");
@@ -63,7 +68,11 @@ static TemplateView templateView(const EngineTemplates& templates, int index) {
         return view;
     }
     const TemplateCard& card = templates.cards[index];
-    templateTexts(card.id, view.title, view.description);
+    if (card.title.empty()) templateTexts(card.id, view.title, view.description);
+    else { // the engine's own list; the strings live as long as the templates
+        view.title = TemplateCard::in(card.title, language()).c_str();
+        view.description = TemplateCard::in(card.summary, language()).c_str();
+    }
     view.version = card.tag;
     view.preview = card.preview;
     return view;
@@ -85,13 +94,23 @@ void App::templateCards(const EngineTemplates& templates) {
     std::vector<int> starters, samples;
     for (int i = 0; i < static_cast<int>(templates.cards.size()); ++i) (templates.cards[i].sample.empty() ? starters : samples).push_back(i);
     if (templates.sampleRepos) samples.push_back(static_cast<int>(templates.cards.size()));
+    std::vector<const TemplateCard::Text*> genres; // each once, in the order of the engine's list
+    for (const TemplateCard& card : templates.cards) {
+        const std::string& name = TemplateCard::in(card.genre, "");
+        if (!name.empty() && std::none_of(genres.begin(), genres.end(), [&](const auto* g) { return TemplateCard::in(*g, "") == name; })) genres.push_back(&card.genre);
+    }
+    const auto hasGenre = [&](int i, const std::string& genre) {
+        return i < static_cast<int>(templates.cards.size()) && TemplateCard::in(templates.cards[i].genre, "") == genre;
+    };
+    if (std::none_of(samples.begin(), samples.end(), [&](int i) { return hasGenre(i, m_newGenre); })) m_newGenre.clear(); // another engine was picked
 
-    const auto group = [&](const char* heading, const std::vector<int>& cards) {
+    const auto group = [&](const char* heading, const std::vector<int>& cards, const std::function<void()>& filter) {
         if (cards.empty()) return;
         {
             theme::FontScope font(theme::kBody, true);
             ImGui::TextColored(theme::gray(11), "%s", heading);
         }
+        if (filter) filter();
         for (size_t k = 0; k < cards.size(); ++k) {
             const int i = cards[k];
             const TemplateView view = templateView(templates, i);
@@ -136,8 +155,25 @@ void App::templateCards(const EngineTemplates& templates) {
         }
         ImGui::Dummy(ImVec2(0, pad));
     };
-    group(tr("Templates"), starters);
-    group(tr("Sample games"), samples);
+    group(tr("Templates"), starters, {});
+    // The genres of the sample games, as filters: a click shows only that genre and picks its first game
+    const auto genreChips = [&] {
+        const auto pick = [&](const std::string& label, const std::string& genre) {
+            const float width = ImGui::CalcTextSize(label.c_str()).x + ImGui::GetFrameHeight();
+            if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + width < ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x && !genre.empty()) ImGui::SameLine();
+            bool on = m_newGenre == genre;
+            if (!mktool::form::chip((label + "##genre" + genre).c_str(), &on)) return;
+            m_newGenre = genre;
+            if (genre.empty() || hasGenre(m_newTemplate, genre)) return;
+            const auto first = std::find_if(samples.begin(), samples.end(), [&](int i) { return hasGenre(i, genre); });
+            if (first != samples.end()) m_newTemplate = *first;
+        };
+        pick(tr("All"), "");
+        for (const TemplateCard::Text* genre : genres) pick(TemplateCard::in(*genre, language()), TemplateCard::in(*genre, ""));
+    };
+    std::vector<int> shown;
+    std::copy_if(samples.begin(), samples.end(), std::back_inserter(shown), [&](int i) { return m_newGenre.empty() || hasGenre(i, m_newGenre); });
+    group(tr("Sample games"), shown, genres.size() > 1 ? std::function<void()>(genreChips) : std::function<void()>());
 }
 
 // A field label above its field (S2: labels on top, so the fields line up and the names aren't cut)
@@ -349,7 +385,7 @@ void App::newProjectPopup() {
         const Engine& engine = engines[m_newEngine];
         std::vector<std::string> args = {"-Name", m_newName, "-Path", m_newLocation};
         if (repoMode) args.insert(args.end(), {"-Template", m_newSampleRepo});
-        else if (m_newTemplate > 0 && m_newTemplate < cardCount) args.insert(args.end(), {"-Template", templates.cards[m_newTemplate].id});
+        else if (m_newTemplate < cardCount && templates.cards[m_newTemplate].id != "arena") args.insert(args.end(), {"-Template", templates.cards[m_newTemplate].id});
         std::string modules;
         const auto list = m_moduleLists.find(engine.directory);
         if (templates.modules && list != m_moduleLists.end())
