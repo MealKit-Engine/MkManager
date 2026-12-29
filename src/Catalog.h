@@ -11,6 +11,7 @@
 #include <mkcontract/Tool.h>
 #include <mkcontract/User.h>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -202,7 +203,11 @@ Toolchain parseToolchain(const std::string& output);
 
 // A project template an engine offers (engine tools\new_project.ps1 -Template <id>): the built-in ones and the engine's locked samples
 struct TemplateCard {
-    std::string id;       // "arena", "empty", "empty2d" or "coop"
+    using Text = std::map<std::string, std::string>; // by language: "" = English, "ko", ...
+    static const std::string& in(const Text& text, const std::string& language); // English when it isn't there in that language
+    std::string id;       // what new_project.ps1 -Template takes: "arena", "empty", "racing", ...
+    Text title, summary;  // empty for engines without templates/templates.txt (their four templates are named in AppNewProject.cpp)
+    Text genre;           // of a sample game: New Project filters by it
     std::string preview;  // templates/previews/<id>.png of the engine ("" if the engine has none)
     std::string sample;   // the sample repo name for arena (sandbox) and coop, "" for the empty templates
     std::string tag;      // the sample's locked version (samples.lock), "" for the empty templates
@@ -213,7 +218,9 @@ struct EngineTemplates {
     bool sampleRepos = false; // the engine's new_project.ps1 takes a sample repo address or folder for -Template (it has samples.lock)
     bool modules = false;     // its new_project.ps1 takes -Modules <names> (source modules to add)
 };
-// Reads only files of the engine folder: samples.lock ("sample <name> <url> <tag> <commit>"), templates/empty, templates/empty2d, templates/previews.
+// Reads only files of the engine folder: samples.lock ("sample <name> <url> <tag> <commit>"), templates/templates.txt (engines from 0.9.74: every
+// template with its genre and texts, so a new one needs no new Manager), templates/empty, templates/empty2d, templates/previews.
+// A template whose sample isn't in samples.lock is left out.
 // Engines before samples.lock offer arena (and empty from 0.7.21); coop, empty2d and sample repos only where their files are there
 EngineTemplates engineTemplates(const std::string& engineDirectory);
 // Installs Visual Studio Build Tools with the C++ workload (shown to copy when no compiler is found)

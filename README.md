@@ -48,7 +48,7 @@ Other platforms: `cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release 
 ```
 MkManager [--engine <engine folder>] [--lang <code>]
 MkManager --list                                   print engines, projects and tools
-MkManager [--engine <folder>] --new <Name> --path <folder> [--template arena|empty|empty2d|coop|<sample repo address or folder>]   create a project without a window (empty: engine 0.7.21+; coop, sample repos: engines with samples.lock)
+MkManager [--engine <folder>] --new <Name> --path <folder> [--template arena|empty|empty2d|coop|racing|<sample repo address or folder>]   create a project without a window (empty: engine 0.7.21+; coop, sample repos: engines with samples.lock)
 MkManager --open <project folder>                  open a project in its engine's editor
 MkManager (from an unzipped package, SETUP beside it)   install into %LOCALAPPDATA%\MealKit\manager with Start menu + desktop shortcuts, start it
 MkManager --releases                               engines in the release index (the published one, or MEALKIT_RELEASE_INDEX: url or path)

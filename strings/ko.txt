@@ -218,6 +218,7 @@ No engine found. Add one on the Engines tab. = 엔진이 없다. [엔진] 탭에
 Create = 만들기
 Templates = 템플릿
 Sample games = 예제 게임
+All = 전체
 This engine has no project templates. = 이 엔진에는 프로젝트 템플릿이 없어요.
 Modules (%d selected) = 모듈 (%d개 선택)
 Engine modules come with every project. Pick extra source modules here. = 엔진 모듈은 모든 프로젝트에 들어가요. 더 넣을 소스 모듈을 여기서 골라요.

@@ -474,6 +474,7 @@ private:
 
     bool m_openNew = false;
     char m_newName[64] = "MyGame";
+    std::string m_newGenre; // the genre New Project shows the sample games of ("" = all)
     int m_newTemplate = 0; // index into the engine's template cards; one past the last = another sample repo (new_project.ps1 -Template <address or folder>)
     char m_newSampleRepo[512] = {};
     SDL_Texture* templateTexture(const std::string& file); // a template card's picture (cached in m_icons by file)

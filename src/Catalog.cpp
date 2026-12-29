@@ -11,6 +11,8 @@
 #include <sstream>
 #include <string_view>
 
+#include <mkcontract/Text.h>
+
 namespace mkmanager {
 namespace {
 
@@ -370,6 +372,13 @@ bool setProjectIcon(const std::string& projectDirectory, const std::string& pngF
     return true;
 }
 
+const std::string& TemplateCard::in(const Text& text, const std::string& language) {
+    static const std::string none;
+    auto found = text.find(language);
+    if (found == text.end()) found = text.find("");
+    return found == text.end() ? none : found->second;
+}
+
 EngineTemplates engineTemplates(const std::string& engineDirectory) {
     EngineTemplates out;
     struct Locked { std::string tag, commit; };
@@ -386,15 +395,51 @@ EngineTemplates engineTemplates(const std::string& engineDirectory) {
         std::string kind, name, url, tag, commit;
         if ((words >> kind >> name >> url >> tag >> commit) && kind == "sample") locked[name] = {tag, commit};
     }
-    const auto add = [&](const std::string& id, const std::string& sample) {
-        TemplateCard card;
-        card.id = id;
-        card.sample = sample;
+    const auto finish = [&](TemplateCard card) {
+        const std::string& id = card.id;
+        const std::string& sample = card.sample;
         const std::string preview = joinPath(engineDirectory, "templates/previews/" + id + ".png");
         if (pathExists(preview)) card.preview = preview;
         const auto it = locked.find(sample);
         if (it != locked.end()) { card.tag = it->second.tag; card.commit = it->second.commit; }
-        out.cards.push_back(card);
+        out.cards.push_back(std::move(card));
+    };
+    // The engine's own list (its header says what the lines mean)
+    if (std::ifstream list(mkcontract::pathOf(joinPath(engineDirectory, "templates/templates.txt"))); list.is_open()) {
+        TemplateCard card;
+        const auto push = [&] {
+            if (!card.id.empty() && (card.sample.empty() || locked.count(card.sample))) finish(card);
+            card = {};
+        };
+        for (std::string line; std::getline(list, line);) {
+            const std::string text = mkcontract::trim(line);
+            if (text.empty() || text[0] == '#' || text[0] == '@') continue;
+            const size_t space = text.find(' ');
+            std::string key = text.substr(0, space);
+            const std::string value = space == std::string::npos ? std::string() : mkcontract::trim(std::string_view(text).substr(space));
+            if (key == "template") {
+                push();
+                card.id = value;
+                continue;
+            }
+            std::string language;
+            if (const size_t dot = key.find('.'); dot != std::string::npos) {
+                language = key.substr(dot + 1);
+                key.resize(dot);
+            }
+            if (key == "sample") card.sample = value;
+            else if (key == "title") card.title[language] = value;
+            else if (key == "summary") card.summary[language] = value;
+            else if (key == "genre") card.genre[language] = value;
+        }
+        push();
+        return out;
+    }
+    const auto add = [&](const std::string& id, const std::string& sample) {
+        TemplateCard card;
+        card.id = id;
+        card.sample = sample;
+        finish(std::move(card));
     };
     add("arena", "sandbox");
     if (pathExists(joinPath(engineDirectory, "templates/empty/source/app/GameSession.cpp"))) add("empty", "");
