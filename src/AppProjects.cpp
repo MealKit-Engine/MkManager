@@ -524,13 +524,9 @@ void App::enginesTab() {
             }
             ImGui::PopID();
         }
-        if (m_catalog.engines().empty()) {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::TextDisabled("%s", tr("No engine yet. Install one below, or add a folder you have."));
-        }
         ImGui::EndTable();
     }
+    if (m_catalog.engines().empty()) ImGui::TextDisabled("%s", tr("No engine yet. Install one below, or add a folder you have."));
     if (!m_pendingEngineRemove.empty()) {
         const std::string folder = std::exchange(m_pendingEngineRemove, {});
         m_catalog.removeEngine(folder);
