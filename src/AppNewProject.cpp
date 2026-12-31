@@ -40,18 +40,6 @@ static void templateTexts(const std::string& id, const char*& title, const char*
     }
 }
 
-// Text cut to a width with "..." at the end (card titles, the path line)
-static std::string ellipsize(const std::string& text, float width) {
-    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
-    const float dots = ImGui::CalcTextSize("...").x;
-    size_t end = text.size();
-    while (end > 0 && ImGui::CalcTextSize(text.c_str(), text.c_str() + end).x + dots > width) {
-        --end;
-        while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end; // stay on a UTF-8 character start
-    }
-    return text.substr(0, end) + "...";
-}
-
 // What a template card shows: name, description, version and preview picture (repo = the "another sample repo" card)
 struct TemplateView {
     const char* title = "";
@@ -188,6 +176,8 @@ void App::learnTab() {
     if (!shown) hint(tr("Nothing new to show."));
 }
 
+static constexpr int kUserTemplate = 1000; // m_newTemplate from here up: m_userTemplates[m_newTemplate - kUserTemplate]
+
 // The gallery (left side of New Project, like the Unity Hub and Unreal project browsers): starting templates first, then sample games.
 // Cards fill the width in even columns; a click picks the template, its details and settings are on the right
 void App::templateCards(const EngineTemplates& templates) {
@@ -265,6 +255,47 @@ void App::templateCards(const EngineTemplates& templates) {
         }
         ImGui::Dummy(ImVec2(0, pad));
     };
+    // The user's own templates (a project kept with [Save as Template...]) come first
+    if (!m_userTemplates.empty()) {
+    {
+        theme::FontScope font(theme::kBody, true);
+        ImGui::TextColored(theme::gray(11), "%s", tr("My templates"));
+    }
+    for (size_t k = 0; k < m_userTemplates.size(); ++k) {
+        const UserTemplate& t = m_userTemplates[k];
+        const int i = kUserTemplate + static_cast<int>(k);
+        if (k % columns != 0) ImGui::SameLine();
+        const ImVec2 pos = ImGui::GetCursorScreenPos();
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton("##mine", size)) m_newTemplate = i;
+        const bool hovered = ImGui::IsItemHovered();
+        if (ImGui::BeginPopupContextItem("##minemenu")) {
+            if (ImGui::MenuItem(tr("Show Folder"))) SDL_OpenURL(("file:///" + t.directory).c_str());
+            if (ImGui::MenuItem(tr("Delete Template"))) m_deleteTemplate = t.name;
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+        const bool selected = m_newTemplate == i;
+        const ImVec2 end(pos.x + size.x, pos.y + size.y);
+        draw->AddRectFilled(pos, end, ImGui::GetColorU32(selected ? theme::gray(5) : hovered ? theme::gray(4) : theme::gray(3)), theme::kCardRounding * dpi);
+        if (selected) draw->AddRect(pos, end, ImGui::GetColorU32(theme::accent()), theme::kCardRounding * dpi, 0, 2.0f * dpi);
+        const ImVec2 top(pos.x + pad, pos.y + pad);
+        const ImVec2 bottom(top.x + picture.x, top.y + picture.y);
+        draw->AddRectFilled(top, bottom, ImGui::GetColorU32(theme::gray(2)), 6.0f * dpi);
+        if (SDL_Texture* texture = templateTexture(pathJoin(t.directory, "icon.png"))) { // square: in the middle
+            const float left = top.x + (picture.x - picture.y) * 0.5f;
+            draw->AddImage(ImTextureRef(reinterpret_cast<ImTextureID>(texture)), ImVec2(left, top.y), ImVec2(left + picture.y, bottom.y));
+        } else {
+            const char* mark = iconFont ? kIconFolder : "";
+            theme::FontScope font(theme::kTitle);
+            const ImVec2 markSize = ImGui::CalcTextSize(mark);
+            draw->AddText(ImVec2(top.x + (picture.x - markSize.x) * 0.5f, top.y + (picture.y - markSize.y) * 0.5f), ImGui::GetColorU32(theme::gray(9)), mark);
+        }
+        theme::FontScope font(theme::kBody, true);
+        draw->AddText(ImVec2(top.x, bottom.y + pad), ImGui::GetColorU32(selected ? theme::gray(12) : theme::gray(11)), ellipsize(t.name, picture.x).c_str());
+    }
+    ImGui::Dummy(ImVec2(0, pad));
+    }
     group(tr("Templates"), starters, {});
     // The genres of the sample games, as filters: a click shows only that genre and picks its first game
     const auto genreChips = [&] {
@@ -379,6 +410,13 @@ void App::newProjectPopup() {
     ImGui::PopStyleVar();
     if (!open) return;
     const bool appearing = ImGui::IsWindowAppearing();
+    if (appearing) m_userTemplates = userTemplates();
+    if (!m_deleteTemplate.empty()) {
+        std::error_code ec;
+        std::filesystem::remove_all(mkcontract::pathOf(pathJoin(templatesRoot(), std::exchange(m_deleteTemplate, {}))), ec);
+        m_userTemplates = userTemplates();
+        if (m_newTemplate >= kUserTemplate) m_newTemplate = 0;
+    }
 
     // Title line with the close button on the right
     {
@@ -395,7 +433,9 @@ void App::newProjectPopup() {
     const EngineTemplates templates = engines.empty() ? EngineTemplates{} : engineTemplates(engines[m_newEngine].directory);
     const int cardCount = static_cast<int>(templates.cards.size());
     const int repoCard = templates.sampleRepos ? cardCount : -1;
-    if (m_newTemplate < 0 || m_newTemplate > (repoCard >= 0 ? repoCard : cardCount - 1)) m_newTemplate = 0;
+    const UserTemplate* mine = m_newTemplate >= kUserTemplate && m_newTemplate - kUserTemplate < static_cast<int>(m_userTemplates.size())
+                                   ? &m_userTemplates[static_cast<size_t>(m_newTemplate - kUserTemplate)] : nullptr;
+    if (!mine && (m_newTemplate < 0 || m_newTemplate > (repoCard >= 0 ? repoCard : cardCount - 1))) m_newTemplate = 0;
     const bool repoMode = m_newTemplate == repoCard;
 
     const float footer = ImGui::GetFrameHeight() + style.ItemSpacing.y * 2 + 12.0f * dpi;
@@ -419,7 +459,17 @@ void App::newProjectPopup() {
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
     const float fieldWidth = ImGui::GetContentRegionAvail().x;
-    if (!engines.empty() && (cardCount > 0 || repoCard >= 0)) {
+    if (mine) {
+        {
+            theme::FontScope font(theme::kBodyLarge, true);
+            ImGui::TextWrapped("%s", mine->name.c_str());
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::gray(11));
+        ImGui::TextWrapped("%s", trf("Your template, made with engine %s. Right-click its card to delete it.", mine->engineVersion.c_str()).c_str());
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+        ImGui::Separator();
+    } else if (!engines.empty() && (cardCount > 0 || repoCard >= 0)) {
         const TemplateView view = templateView(templates, m_newTemplate);
         // The preview keeps 16:9 but takes at most a third of the panel height, so the settings stay in view without scrolling
         const float pictureHeight = std::min(fieldWidth * 9.0f / 16.0f, bodyHeight * 0.2f);
@@ -462,7 +512,7 @@ void App::newProjectPopup() {
     ImGui::SameLine();
     if (iconButton(kIconFolder, tr("Location"))) pickFolder(2);
 
-    if (!engines.empty()) {
+    if (!engines.empty() && !mine) {
         fieldLabel(tr("Engine"));
         ImGui::SetNextItemWidth(fieldWidth);
         if (ImGui::BeginCombo("##engine", engines[m_newEngine].version.c_str())) {
@@ -485,7 +535,7 @@ void App::newProjectPopup() {
     }
 
     const std::string sample = m_newTemplate < cardCount ? templates.cards[static_cast<size_t>(m_newTemplate)].sample : std::string();
-    if (!engines.empty() && templates.modules) modulePicker(engines[m_newEngine], sample, fieldWidth);
+    if (!engines.empty() && !mine && templates.modules) modulePicker(engines[m_newEngine], sample, fieldWidth);
 
     // Focusing the name field scrolls the panel to it; keep the preview in view for the first frames instead
     static int topFrames = 0;
@@ -514,7 +564,14 @@ void App::newProjectPopup() {
     ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - buttons);
     ImGui::BeginDisabled(!canCreate);
     const bool enter = mkkit::confirmPressed();
-    if ((actionButton(kIconAdd, tr("Create Project"), true) || enter) && canCreate) {
+    const bool create = (actionButton(kIconAdd, tr("Create Project"), true) || enter) && canCreate;
+    if (create && mine) { // a copy under the new name
+        saveProjectLocation(m_newLocation);
+        if (startJob(jobSpec(tr("New project"), {managerExe(), "--duplicate", mine->directory, "--name", m_newName, "--path", m_newLocation}, mkkit::StopMode::Ask,
+                             jobKey({"duplicate", target}))))
+            m_jobAdd = target;
+        close = true;
+    } else if (create) {
         saveProjectLocation(m_newLocation);
         const Engine& engine = engines[m_newEngine];
         std::vector<std::string> args = {"-Name", m_newName, "-Path", m_newLocation};

@@ -82,6 +82,23 @@ try {
     New-Item -ItemType Directory (Join-Path $engines "mine") | Out-Null
     Check ((Install @("removeengine", "-Version", "mine", "-Root", $engines)).Code -ne 0 -and (Test-Path (Join-Path $engines "mine"))) "a folder of the user's isn't removed"
     Check ((Install @("removeengine", "-Version", "../tools", "-Root", $engines)).Code -ne 0) "nor one outside"
+    # Verify and repair: what the package put there is checked; files made later aren't
+    $here = Join-Path $engines "0.9.2"
+    $r = Install @("verifyengine", "-Version", "0.9.2", "-Root", $engines)
+    Check ($r.Code -eq 0 -and $r.Output -match "verified`t3`t0") "a fresh engine is fine: $($r.Output)"
+    [IO.File]::WriteAllText((Join-Path $here "built.txt"), "x")
+    [IO.File]::WriteAllText((Join-Path $here "VERSION"), "0.0.0")
+    Remove-Item (Join-Path $here "tools/new_project.ps1")
+    $r = Install @("verifyengine", "-Version", "0.9.2", "-Root", $engines)
+    Check ($r.Code -eq 2 -and $r.Output -match "changed`tVERSION" -and $r.Output -match "missing`ttools/new_project.ps1" -and $r.Output -match "verified`t3`t2") "damage is found: $($r.Output)"
+    $r = Install @("repairengine", "-Index", $index, "-Version", "0.9.2", "-Root", $engines)
+    Check ($r.Code -eq 0 -and $r.Output -match "repaired`t2" -and [IO.File]::ReadAllText((Join-Path $here "VERSION")) -eq "0.9.2" -and (Test-Path (Join-Path $here "built.txt"))) "and repaired: $($r.Output)"
+    Check ((Install @("verifyengine", "-Version", "0.9.2", "-Root", $engines)).Code -eq 0) "fine again"
+    Check ((Install @("verifyengine", "-Version", "mine", "-Root", $engines)).Code -eq 1) "only installed engines"
+    $env:MEALKIT_TEST_FREE_BYTES = "10"
+    try { $r = Install @("engine", "-Index", $index, "-Version", "0.9.1", "-Root", $engines) } finally { $env:MEALKIT_TEST_FREE_BYTES = $null }
+    Check ($r.Code -ne 0 -and $r.Output -match "Not enough disk space" -and -not (Test-Path (Join-Path $engines "0.9.1"))) "a full disk is said at once: $($r.Output)"
+
     $r = Install @("removeengine", "-Version", "0.9.2", "-Root", $engines)
     Check ($r.Code -eq 0 -and @(Get-ChildItem $engines -Force).Count -eq 1) "the engine is gone: $($r.Output)"
 

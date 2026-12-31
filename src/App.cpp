@@ -29,6 +29,10 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Open in Editor"), .chord = ImGuiKey_Enter, .chord2 = ImGuiKey_KeypadEnter, .enabled = onSelected,
          .run = [this, selected] { if (const Project* p = selected()) requestRow(p->directory, RowAction::Open); }, .section = trn("Edit"),
          .keysApply = list},
+        {.name = trn("Play"), .chord = ImGuiMod_Ctrl | ImGuiKey_Enter, .enabled = onSelected,
+         .run = [this, selected] { if (const Project* p = selected()) requestRow(p->directory, RowAction::Play); }, .section = trn("Edit"), .keysApply = list},
+        {.name = trn("Open in Code Editor"), .enabled = [this, onSelected] { return !m_codeEditor.empty() && onSelected(); },
+         .run = [this, selected] { if (const Project* p = selected()) requestRow(p->directory, RowAction::Code); }, .section = trn("Edit")},
         {.name = trn("Sync"), .enabled = onSelected, .run = [this, selected] { if (const Project* p = selected()) requestRow(p->directory, RowAction::Sync); },
          .section = trn("Edit")},
         {.name = trn("Build & Export..."), .enabled = onSelected, .run = [this, selected] { if (const Project* p = selected()) requestRow(p->directory, RowAction::Export); },
@@ -95,6 +99,7 @@ void App::init(const std::string& extraEngine, const std::string& userDir) {
     }
     std::snprintf(m_proxy, sizeof(m_proxy), "%s", readSetting("proxy").c_str());
     m_previewReleases = readSetting("previewReleases") == "on";
+    m_codeEditor = findOnPath("code");
     m_job.keepHistory(jobsFile());
     m_job.wake = [] {
         SDL_Event wake{};
@@ -394,6 +399,14 @@ void App::finishJob() {
             m_statusFolder = mkcontract::utf8Of(mkcontract::pathOf(word(1)).parent_path());
         }
     }
+    if (what == "verifyengine") {
+        if (ok) setStatus(trf("Engine %s: all files are fine", word(1).c_str()), false);
+        else if (m_job.exitCode() == 2) setStatus(trf("Engine %s has damaged or missing files: [Repair] in its menu puts them back", word(1).c_str()), true);
+    }
+    if (what == "repairengine" && ok) setStatus(trf("Engine %s is repaired", word(1).c_str()), false);
+    if (what == "play" && ok) startGame(word(1), word(2));
+    if (what == "code" && ok) startCode(word(1));
+    if (what == "savetemplate" && ok) setStatus(trf("Saved as the template %s. New Project lists it.", word(1).c_str()), false);
     if (what == "export" && ok) {
         if (const std::string folder = exportedFolder(m_job.output()); !folder.empty()) {
             setStatus(trf("Exported to %s", folder.c_str()), false);
@@ -879,6 +892,10 @@ void App::projectMenu(const Project& p, bool busy) {
     if (isGitProject(p.directory) && ImGui::MenuItem(tr("Back to main"))) requestRow(p.directory, RowAction::BackToMain);
     if (repoUsesLfs(p.directory) && ImGui::MenuItem(tr("Locks..."))) requestRow(p.directory, RowAction::Locks);
     ImGui::EndDisabled();
+    ImGui::BeginDisabled(busy || !p.valid || !m_catalog.engineFor(p));
+    if (ImGui::MenuItem(tr("Play"), m_shell.commands.shortcutOf("Play").c_str())) requestRow(p.directory, RowAction::Play);
+    if (!m_codeEditor.empty() && ImGui::MenuItem(tr("Open in Code Editor"))) requestRow(p.directory, RowAction::Code);
+    ImGui::EndDisabled();
     openWithMenu(p);
     ImGui::Separator();
     ImGui::BeginDisabled(busy || !p.valid || !m_catalog.engineFor(p));
@@ -905,6 +922,7 @@ void App::projectMenu(const Project& p, bool busy) {
     }
     ImGui::BeginDisabled(busy || !canRename(p)); // the copy gets its name from the same engine script
     if (ImGui::MenuItem(tr("Duplicate..."))) requestRow(p.directory, RowAction::Duplicate);
+    if (ImGui::MenuItem(tr("Save as Template..."))) requestRow(p.directory, RowAction::SaveTemplate);
     ImGui::EndDisabled();
     ImGui::BeginDisabled(!p.valid);
     if (ImGui::MenuItem(tr("Archive..."))) requestRow(p.directory, RowAction::Archive);
@@ -989,7 +1007,7 @@ void App::projectsTab() {
     ImGui::BeginDisabled(busy);
     if (actionButton(kIconDownload, tr("Get Game..."), false, tr("Receive a game from its git address, with the engine it needs."))) m_openGet = true;
     ImGui::SameLine();
-    if (actionButton(kIconFolder, tr("Import..."), false, tr("Add a folder that has mealkit.project to the list. Dragging it into the window does the same."))) pickFolder(0);
+    if (actionButton(kIconFolder, tr("Import..."), false, tr("Add a game's folder, or a folder with several games in it, to the list. Dragging it into the window does the same."))) pickFolder(0);
     ImGui::SameLine();
     if (actionButton(kIconAdd, tr("New Project"), true, m_shell.commands.shortcutOf("New Project").c_str())) m_openNew = true;
     ImGui::EndDisabled();
@@ -1076,6 +1094,9 @@ void App::projectsTab() {
             }
             else if (action == RowAction::ChangeEngine) openEngineChange(p);
             else if (action == RowAction::Duplicate) openDuplicate(p);
+            else if (action == RowAction::SaveTemplate) openSaveTemplate(p);
+            else if (action == RowAction::Play) playGame(p);
+            else if (action == RowAction::Code) openCode(p);
             else if (action == RowAction::Archive) openArchive(p);
             else if (action == RowAction::Tags) openTags(p);
             else if (action == RowAction::Size) openSize(p);

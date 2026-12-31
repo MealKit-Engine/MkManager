@@ -43,6 +43,45 @@ void App::startBuild(const std::string& project, const std::string& config) {
     startJob(std::move(job));
 }
 
+// Play: the game is built (Release; nothing to do when nothing changed) and started, without the editor
+void App::playGame(const Project& p) {
+#ifdef _WIN32
+    std::vector<std::string> args = {"cmd.exe", "/d", "/c", pathJoin(p.directory, "build.bat"), "Release"};
+#else
+    std::vector<std::string> args = powershellArgs(pathJoin(p.directory, "build.ps1"), {"Release"});
+#endif
+    mkkit::JobSpec job = jobSpec(trf("Play %s", p.name.c_str()), std::move(args), mkkit::StopMode::Kill, jobKey({"play", p.directory, p.name}));
+    job.readProgress = readBuildProgress;
+    startJob(std::move(job));
+}
+
+void App::startGame(const std::string& directory, const std::string& name) {
+    const std::string exe = gameExecutable(directory, name);
+    std::string error;
+    if (!mkcontract::pathExists(exe)) setStatus(trf("The build made no %s", exe.c_str()), true);
+    else if (!launchDetached({exe}, error)) setStatus(trf("%s didn't start: %s", name.c_str(), error.c_str()), true);
+    else setStatus(trf("%s is running", name.c_str()), false);
+}
+
+// The engine's tools/ide.ps1 writes the build tasks and debugger setup of VS Code the first time; then the folder opens in it
+void App::openCode(const Project& p) {
+    const Engine* engine = m_catalog.engineFor(p);
+    const std::string script = engine ? pathJoin(engine->directory, "tools/ide.ps1") : std::string();
+    if (engine && !mkcontract::pathExists(pathJoin(p.directory, ".vscode")) && mkcontract::pathExists(script))
+        startJob(jobSpec(trf("Set up the code editor for %s", p.name.c_str()), powershellArgs(script, {"-Project", p.directory, "-Ide", "vscode"}), mkkit::StopMode::Kill,
+                         jobKey({"code", p.directory})));
+    else startCode(p.directory);
+}
+
+void App::startCode(const std::string& directory) {
+    std::vector<std::string> args = {m_codeEditor, directory};
+#ifdef _WIN32
+    args.insert(args.begin(), {"cmd.exe", "/d", "/c"}); // code is a .cmd there
+#endif
+    std::string error;
+    if (!launchDetached(args, error)) setStatus(trf("The code editor didn't start: %s", error.c_str()), true);
+}
+
 void App::exportDialog() {
     if (m_openExport) {
         ImGui::OpenPopup("##export");

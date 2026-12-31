@@ -6,6 +6,7 @@
 //   MkManager --sync <project folder> [--mine <file>]... [--received <file>]...   commit my changes, receive, build, push (prints SYNC lines, exit code: Sync.h);
 //                  after "conflicts" run it again with a choice per listed file;   --sync-abort <project folder>   gives up an open merge
 //   MkManager --import <project folder>                      adds a project folder to the list;   --remove-engine <engine folder>   takes an engine off it (the folder stays)
+//   MkManager --save-template <project folder> --name <Name>   keep a project as a starting point; --new <N> --template <Name> uses it
 //   MkManager --duplicate <project folder> --name <NewName> [--path <location>]   a copy without builds and git history, under a new name, added to the list
 //   MkManager --tags <project folder> [<tag,tag>]             prints a project's tags, or sets them ("" clears them)
 //   MkManager --jobs [<number>]                               the window's last finished jobs, or one of them with its output
@@ -232,8 +233,15 @@ int getGame(mkmanager::Catalog& catalog, const std::string& address, const std::
 int importProject(mkmanager::Catalog& catalog, const std::string& path) {
     mkmanager::Project project;
     if (!mkmanager::readProject(mkmanager::droppedProject(path), project)) {
-        std::printf("%s has no mealkit.project\n", path.c_str());
-        return 1;
+        std::vector<std::string> found = mkmanager::findProjects(path); // a folder of games
+        if (found.empty()) {
+            std::printf("%s has no mealkit.project\n", path.c_str());
+            return 1;
+        }
+        if (found.size() > mkcontract::kMaxRecent) found.resize(mkcontract::kMaxRecent);
+        for (auto it = found.rbegin(); it != found.rend(); ++it) catalog.addRecent(*it);
+        for (const std::string& dir : found) std::printf("imported %s\n", dir.c_str());
+        return 0;
     }
     catalog.addRecent(project.directory);
     std::printf("imported %s: %s\n", project.name.c_str(), project.directory.c_str());
@@ -277,6 +285,36 @@ int duplicateProject(mkmanager::Catalog& catalog, const std::string& folder, con
         return 1;
     }
     std::printf("duplicated %s to %s\n", project.name.c_str(), target.c_str());
+    return 0;
+}
+
+// --save-template: the project as a starting point for new ones, without its builds and history
+int saveTemplate(mkmanager::Catalog& catalog, const std::string& folder, const std::string& name) {
+    mkmanager::Project project;
+    if (!mkmanager::readProject(folder, project)) {
+        std::printf("%s has no mealkit.project\n", folder.c_str());
+        return 1;
+    }
+    const mkmanager::Engine* engine = catalog.engineFor(project);
+    if (!engine || project.engine.empty()) {
+        std::printf("the engine of %s is needed: it names the projects made from the template\n", project.name.c_str());
+        return 1;
+    }
+    if (!mkmanager::validGameName(name.c_str())) {
+        std::printf("--name starts with a letter and has only letters, digits and _\n");
+        return 1;
+    }
+    const std::string target = mkcontract::joinPath(mkmanager::templatesRoot(), name);
+    std::string error;
+    const auto progress = [](std::uint64_t done, std::uint64_t total) { mkkit::reportProgress({done, total, -1.0f, mkmanager::trn("Copying")}); };
+    std::error_code ec;
+    std::filesystem::create_directories(mkcontract::pathOf(mkmanager::templatesRoot()), ec);
+    if (!mkmanager::copyProject(project.directory, target, mkmanager::stopWanted, progress, error)) {
+        std::printf("%s\n", error.c_str());
+        return mkmanager::stopWanted() ? 7 : 1;
+    }
+    mkmanager::setProjectEngine(target, engine->directory);
+    std::printf("saved %s as the template %s\n", project.name.c_str(), name.c_str());
     return 0;
 }
 
@@ -542,7 +580,7 @@ int main(int argc, char** argv) {
     std::string shareFolder, shareTitle, shareDialogFolder;
     bool shareBack = false;
     std::string loginCodeFile, installVersion, installTool, askEngine, modsDialog, getAddress, syncFolder, syncDialog, importFolder, engineToRemove;
-    std::string duplicateFolder, copyName, tagsFolder, tagsText, rowDialog, rowDialogFolder;
+    std::string templateFolder, duplicateFolder, copyName, tagsFolder, tagsText, rowDialog, rowDialogFolder;
     bool setTags = false;
     std::vector<std::string> drops;
     int jobsNumber = -1;
@@ -562,6 +600,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--remove-engine") == 0 && i + 1 < argc) engineToRemove = argv[++i];
         else if (std::strcmp(argv[i], "--jobs") == 0) jobsNumber = i + 1 < argc && std::atoi(argv[i + 1]) > 0 ? std::atoi(argv[++i]) : 0;
         else if (std::strcmp(argv[i], "--duplicate") == 0 && i + 1 < argc) duplicateFolder = argv[++i];
+        else if (std::strcmp(argv[i], "--save-template") == 0 && i + 1 < argc) templateFolder = argv[++i];
         else if (std::strcmp(argv[i], "--name") == 0 && i + 1 < argc) copyName = argv[++i];
         else if (std::strcmp(argv[i], "--tags") == 0 && i + 1 < argc) {
             tagsFolder = argv[++i];
@@ -623,7 +662,7 @@ int main(int argc, char** argv) {
         }
     }
     if (uninstall) return uninstallManager(assumeYes);
-    if (!syncFolder.empty() || !getAddress.empty() || !installVersion.empty() || !installTool.empty() || !duplicateFolder.empty() || loginOnly) mkmanager::watchInterrupt();
+    if (!syncFolder.empty() || !getAddress.empty() || !installVersion.empty() || !installTool.empty() || !duplicateFolder.empty() || !templateFolder.empty() || loginOnly) mkmanager::watchInterrupt();
     if (!tagsFolder.empty()) return tagsCommand(tagsFolder, setTags ? &tagsText : nullptr);
     if (jobsNumber >= 0) return printJobs(jobsNumber);
     if (!syncFolder.empty()) return syncCommand(syncFolder, syncChoices, syncAbort);
@@ -636,7 +675,7 @@ int main(int argc, char** argv) {
     if (logoutOnly) return logoutCommand();
     removeOldExe();
     if (releases || !installVersion.empty() || !installTool.empty()) return installCommand(installVersion, installTool);
-    const bool windowless = list || !newName.empty() || !open.empty() || !getAddress.empty() || !importFolder.empty() || !engineToRemove.empty() || !duplicateFolder.empty();
+    const bool windowless = list || !newName.empty() || !open.empty() || !getAddress.empty() || !importFolder.empty() || !engineToRemove.empty() || !duplicateFolder.empty() || !templateFolder.empty();
     if (common.frames == 0 && !windowless) {
         const int setup = setupFromPackage(!noLaunch);
         if (setup >= 0) return setup;
@@ -649,7 +688,12 @@ int main(int argc, char** argv) {
         }
         mkmanager::Catalog catalog;
         catalog.load(engine);
-        if (!newName.empty()) return newProject(catalog, newName, newPath.empty() ? "." : newPath, newTemplate, newModules);
+        if (!newName.empty()) {
+            for (const mkmanager::UserTemplate& t : mkmanager::userTemplates()) // one of the user's own templates: a copy under the new name
+                if (t.name == newTemplate) return duplicateProject(catalog, t.directory, newName, newPath.empty() ? "." : newPath);
+            return newProject(catalog, newName, newPath.empty() ? "." : newPath, newTemplate, newModules);
+        }
+        if (!templateFolder.empty()) return saveTemplate(catalog, templateFolder, copyName);
         if (!open.empty()) return openProject(catalog, open);
         if (!getAddress.empty()) return getGame(catalog, getAddress, newPath.empty() ? "." : newPath);
         if (!importFolder.empty()) return importProject(catalog, importFolder);

@@ -8,6 +8,8 @@
 #                                                                            Every line ends with <notes address> and <channel> ("" or "preview")
 #   install.ps1 removeengine -Version <x.y.z> -Root <engines>              → deletes <Root>\<version>, only an engine this script installed
 #                                                                            (it has INSTALLED); refused while its editor runs
+#   install.ps1 verifyengine -Version <v> -Root <enginesDir>                compares the engine's files with the list made when it was installed (exit 2: damaged)
+#   install.ps1 repairengine -Index <url|path> -Version <v> -Root <dir>     downloads its package again and puts back what is missing or changed
 #   install.ps1 notes -From <url|path> -Out <file.md>                      → downloads the release notes an index entry names
 #   install.ps1 removetool -Name <tool> -Root <tools>                      → deletes <Root>\<tool> (refused while it runs) and, on Linux, its
 #                                                                            .desktop entry; projects are untouched
@@ -61,7 +63,7 @@
 # A signed index has a "signature" line over the rest of the file. The published index must have one as soon as $indexKeys below has a key.
 # The index is engine tools\release_index.ps1's format 1. url may be https, file:/// or a plain path (local tests); http only on this PC.
 param(
-    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("list", "engine", "removeengine", "notes", "tool", "toolback", "archive", "pack", "removetool", "language", "removelanguage", "self", "shortcuts", "check", "setup", "login", "logout", "avatar", "update", "stage", "apply", "uninstall")][string]$Command,
+    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("list", "engine", "removeengine", "verifyengine", "repairengine", "notes", "tool", "toolback", "archive", "pack", "removetool", "language", "removelanguage", "self", "shortcuts", "check", "setup", "login", "logout", "avatar", "update", "stage", "apply", "uninstall")][string]$Command,
     [string]$Name = "",
     [string]$Index = "",
     [string]$Version = "",
@@ -277,6 +279,32 @@ function Remove-Package([string]$part) {
     $downloads = Split-Path $part -Parent
     if (-not (Get-ChildItem -LiteralPath $downloads -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $downloads -Force -ErrorAction SilentlyContinue }
 }
+# Room for the download and what it unpacks to (about four times the package): better said now than half way through
+function Need-Space([string]$folder, [long]$bytes) {
+    $free = if ($env:MEALKIT_TEST_FREE_BYTES) { [long]$env:MEALKIT_TEST_FREE_BYTES } else {
+        New-Item -ItemType Directory -Force $folder | Out-Null
+        ([IO.DriveInfo]::new([IO.Path]::GetFullPath($folder))).AvailableFreeSpace
+    }
+    if ($free -lt $bytes) {
+        Fail ("Not enough disk space in {0}: this needs about {1} MB and {2} MB are free." -f $folder, [math]::Ceiling($bytes / 1MB), [math]::Floor($free / 1MB))
+    }
+}
+
+# What an engine package put in its folder, for verifyengine: "sha256<TAB>size<TAB>path" lines in .mkfiles. Builds made later aren't in it
+function Write-Manifest([string]$folder) {
+    $base = [IO.Path]::GetFullPath($folder).TrimEnd($sep) + $sep
+    $files = @(Get-ChildItem -LiteralPath $folder -Recurse -File -Force | Where-Object { $_.Name -ne ".mkfiles" })
+    $lines = New-Object System.Collections.Generic.List[string]
+    $done = 0
+    foreach ($f in $files) {
+        Stop-If-Asked
+        $lines.Add((Get-Sha256 $f.FullName) + "`t" + $f.Length + "`t" + $f.FullName.Substring($base.Length).Replace("\", "/"))
+        $done++
+        Report $done $files.Count "Checking files"
+    }
+    [IO.File]::WriteAllLines((Join-Path $folder ".mkfiles"), $lines, (New-Object Text.UTF8Encoding $false))
+}
+
 # Extracts a package to a new folder. Stopped halfway, the folder is deleted again (the download stays)
 function Expand-Package([string]$zip, [string]$folder) {
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
@@ -997,6 +1025,27 @@ if ($Command -eq "apply") {
     Apply-Update
     exit 0
 }
+if ($Command -eq "verifyengine") {
+    if (-not $Version -or -not $Root) { Fail "verifyengine needs -Version and -Root" }
+    Check-Folder-Name $Version
+    $target = Join-Path $Root $Version
+    if (-not (Test-Path (Join-Path $target "INSTALLED"))) { Fail "$target is not an engine MkManager installed." }
+    $manifest = Join-Path $target ".mkfiles"
+    if (-not (Test-Path -LiteralPath $manifest)) { Fail "This engine was installed by an older MkManager, which kept no list of its files. Repair compares it with its package." }
+    $lines = @([IO.File]::ReadAllLines($manifest) | Where-Object { $_ })
+    $bad = 0; $done = 0
+    foreach ($line in $lines) {
+        Stop-If-Asked
+        $sha, $size, $path = $line.Split("`t", 3)
+        $file = Join-Path $target $path
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Write-Output "missing`t$path"; $bad++ }
+        elseif ((Get-Item -LiteralPath $file -Force).Length -ne [long]$size -or (Get-Sha256 $file) -ne $sha) { Write-Output "changed`t$path"; $bad++ }
+        $done++
+        Report $done $lines.Count "Checking files"
+    }
+    Write-Output "verified`t$($lines.Count)`t$bad"
+    exit $(if ($bad) { 2 } else { 0 })
+}
 if (-not $Index) { Fail "$Command needs -Index" }
 
 $temp = Join-Path ([IO.Path]::GetTempPath()) ("mealkit-install-" + [Guid]::NewGuid().ToString("N"))
@@ -1028,6 +1077,7 @@ try {
         $entry = Newest @(Entries "tools" | Where-Object { $_.name -eq $Name })
         if (-not $entry) { Fail "Tool $Name is not in the release index for $platform." }
         $target = Join-Path $Root $Name
+        Need-Space $Root (4 * [long]$entry.size)
         # Applied only once the tool and the editor are closed (engine docs/DECISIONS.md "How the Manager installs"): files in use can't be replaced
         $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
             $p = $null; try { $p = $_.Path } catch {}
@@ -1098,6 +1148,49 @@ try {
         exit 0
     }
 
+    if ($Command -eq "repairengine") {
+        if (-not $Version -or -not $Root) { Fail "repairengine needs -Version and -Root" }
+        Check-Folder-Name $Version
+        $target = Join-Path $Root $Version
+        if (-not (Test-Path (Join-Path $target "INSTALLED"))) { Fail "$target is not an engine MkManager installed." }
+        $entry = $engines | Where-Object { $_.version -eq $Version } | Select-Object -First 1
+        if (-not $entry) { Fail "Engine $Version is not in the release index any more, so it can't be repaired." }
+        if (Running-From $target) { Fail "Close MkEditor first: it runs from this engine." }
+        Need-Space $Root ([long]$entry.size)
+        Write-Host "[MealKit] Downloading engine $Version to compare ($([math]::Round($entry.size / 1MB)) MB)"
+        $zip = Get-Package $entry $Root
+        Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+        $base = [IO.Path]::GetFullPath($target).TrimEnd($sep) + $sep
+        $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+        $restored = 0
+        try {
+            $entries = @($archive.Entries | Where-Object { $_.FullName -notmatch '[/\\]$' })
+            $done = 0
+            foreach ($e in $entries) {
+                Stop-If-Asked
+                $path = [IO.Path]::GetFullPath((Join-Path $target $e.FullName))
+                if (-not $path.StartsWith($base, [StringComparison]::Ordinal)) { Fail "The package has a file outside its folder: $($e.FullName)" }
+                $same = (Test-Path -LiteralPath $path -PathType Leaf) -and (Get-Item -LiteralPath $path -Force).Length -eq $e.Length
+                if ($same) {
+                    $stream = $e.Open(); $sha = [Security.Cryptography.SHA256]::Create()
+                    try { $same = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace "-", "").ToLower() -eq (Get-Sha256 $path) } finally { $stream.Dispose(); $sha.Dispose() }
+                }
+                if (-not $same) {
+                    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $path, $true)
+                    Write-Output "restored`t$($e.FullName)"
+                    $restored++
+                }
+                $done++
+                Report $done $entries.Count "Checking files"
+            }
+        } finally { $archive.Dispose() }
+        Write-Manifest $target
+        Remove-Package $zip
+        Write-Output "repaired`t$restored"
+        exit 0
+    }
+
     if (-not $Version -or -not $Root) { Fail "engine needs -Version and -Root" }
     Check-Folder-Name $Version
     $entry = $engines | Where-Object { $_.version -eq $Version } | Select-Object -First 1
@@ -1110,6 +1203,7 @@ try {
         exit 0
     }
 
+    Need-Space $Root (4 * [long]$entry.size)
     Write-Host "[MealKit] Downloading engine $Version ($([math]::Round($entry.size / 1MB)) MB)"
     $zip = Get-Package $entry $Root
 
@@ -1117,6 +1211,7 @@ try {
     $staging = Join-Path $Root ".installing-$Version"
     Expand-Package $zip $staging
     if (-not (Test-Path (Join-Path $staging "INSTALLED"))) { Remove-Item -Recurse -Force $staging; Fail "The package has no INSTALLED file: not an engine package." }
+    Write-Manifest $staging
     Commit
     if (Test-Path $target) { Remove-Item -Recurse -Force $target }
     Rename-Item $staging (Split-Path $target -Leaf)

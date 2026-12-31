@@ -80,6 +80,18 @@ inline std::string installerScript() {
     return pathJoin(base ? base : "", "install.ps1");
 }
 
+// Text cut to a width with "..." at the end (card titles, the path line)
+inline std::string ellipsize(const std::string& text, float width) {
+    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
+    const float dots = ImGui::CalcTextSize("...").x;
+    size_t end = text.size();
+    while (end > 0 && ImGui::CalcTextSize(text.c_str(), text.c_str() + end).x + dots > width) {
+        --end;
+        while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end; // stay on a UTF-8 character start
+    }
+    return text.substr(0, end) + "...";
+}
+
 // This program, to run its own commands (--sync, --share ...) as jobs
 inline std::string managerExe() {
     const char* base = SDL_GetBasePath();
