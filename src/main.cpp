@@ -765,6 +765,7 @@ int main(int argc, char** argv) {
         if (event.type == SDL_EVENT_DROP_FILE && event.drop.data) app.dropPath(event.drop.data);
     };
     hooks.frame = [&](double) { app.frame(); };
+    hooks.still = [] { return true; };
     hooks.done = [&] { return app.quitRequested; };
     hooks.stop = [&] {
         if (!automated) savePlacement(app.window, normal);
