@@ -237,6 +237,22 @@ std::string minorOf(const std::string& version);
 bool versionLess(const std::string& a, const std::string& b);
 // The newest release of the same MINOR as an installed engine that is newer than it (the list is newest first); nullptr if it is up to date
 const Release* newerEngineRelease(const std::string& installedVersion, const std::vector<Release>& releases);
+// The game projects below a folder (folders with a mealkit.project), for [Import...] of a folder that holds several. A project's own folders aren't searched,
+// nor are engines (their samples aren't the user's games), build output, hidden folders and links. Bounded, so picking a whole disk doesn't hang the window
+std::vector<std::string> findProjects(const std::string& folder, int maxDepth = 4, int maxFolders = 20000);
+
+// A project kept as a starting point for new ones ([Save as Template...]): a copy of it without builds and history in <user folder>/templates/<name>
+struct UserTemplate {
+    std::string name, directory;
+    std::string engineVersion; // of the engine it was made with
+};
+std::string templatesRoot();
+std::vector<UserTemplate> userTemplates(const std::string& root = templatesRoot()); // by name
+
+// The game that a Release build of the project makes, <project>/build/<os>/Release/bin/<name>
+std::string gameExecutable(const std::string& projectDirectory, const std::string& name);
+// A program on PATH ("code"), with the extensions Windows runs, blank if there is none
+std::string findOnPath(const std::string& program);
 // Sets the first "key value" line of mealkit.project (added at the end when missing; a blank value removes it). Other lines,
 // comments and line endings are kept
 bool setProjectKey(const std::string& projectDirectory, const std::string& key, const std::string& value);

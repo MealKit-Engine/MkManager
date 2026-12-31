@@ -11,6 +11,11 @@ GitState parseGitState(const std::string& output) {
     std::istringstream in(output);
     for (std::string line; std::getline(in, line);) {
         if (line.rfind("# branch.oid", 0) == 0) s.known = true;
+        else if (line.rfind("# branch.head ", 0) == 0) {
+            s.branch = line.substr(14);
+            if (!s.branch.empty() && s.branch.back() == '\r') s.branch.pop_back();
+            if (s.branch == "(detached)") s.branch.clear();
+        }
         else if (line.rfind("# branch.ab", 0) == 0) { // "# branch.ab +2 -1": only with an upstream that was fetched
             s.upstream = std::sscanf(line.c_str(), "# branch.ab +%d", &s.ahead) == 1;
         } else if (line.size() > 1 && line[1] == ' ' && std::string("12u?").find(line[0]) != std::string::npos) {

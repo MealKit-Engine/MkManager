@@ -185,6 +185,7 @@ private:
     ProjectRecords m_records;
     std::string m_tagFilter; // the list shows only projects with this tag
     std::string m_toolsProject; // the project the open dialog is about
+    bool m_saveTemplate = false; // the duplicate dialog saves a template instead
     bool m_openDuplicate = false, m_openArchive = false, m_openTags = false, m_openSize = false;
     char m_copyName[64] = {};
     char m_copyLocation[512] = {};
@@ -192,6 +193,16 @@ private:
     bool m_archiveRemove = false;
     char m_tagText[256] = {};
     void openDuplicate(const Project& p);
+    void repairEngine(const std::string& version);
+    void openSaveTemplate(const Project& p);
+    // [Play] and [Open in Code Editor] (AppExport.cpp): a build or a setup step first, then the program starts
+    void playGame(const Project& p);
+    void openCode(const Project& p);
+    void startGame(const std::string& directory, const std::string& name);
+    void startCode(const std::string& directory);
+    std::string m_codeEditor; // VS Code on PATH (found at start), blank without it
+    std::vector<UserTemplate> m_userTemplates; // read when New Project opens, and after one is deleted
+    std::string m_deleteTemplate;
     void openArchive(const Project& p);
     void openTags(const Project& p);
     void openSize(const Project& p);
@@ -386,7 +397,7 @@ private:
     std::string m_pendingFavorite;
     bool m_pendingFavoriteOn = false;
     // Row actions (the row's buttons, Enter, double-click and the menu), run after the list is drawn
-    enum class RowAction { Open, ChangeEngine, InstallEngine, FindEngine, Locate, Sync, Locks, History, Share, BackToMain, Duplicate, Archive, Tags, Size, Export };
+    enum class RowAction { Open, ChangeEngine, InstallEngine, FindEngine, Locate, Sync, Locks, History, Share, BackToMain, Duplicate, Archive, Tags, Size, Export, Play, Code, SaveTemplate };
     std::string m_pendingAction;
     RowAction m_pendingKind = RowAction::Open;
     void requestRow(const std::string& folder, RowAction kind) {

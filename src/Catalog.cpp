@@ -513,6 +513,75 @@ std::string droppedProject(const std::string& path) {
     return p.filename() == mkcontract::kProjectFile ? mkcontract::utf8Of(p.parent_path()) : path;
 }
 
+std::string templatesRoot() { return joinPath(userDirectory(), "templates"); }
+
+std::vector<UserTemplate> userTemplates(const std::string& root) {
+    std::vector<UserTemplate> out;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(mkcontract::pathOf(root), ec)) {
+        std::error_code one;
+        if (!entry.is_directory(one)) continue;
+        Project p;
+        if (!readProject(mkcontract::utf8Of(entry.path()), p)) continue;
+        out.push_back({mkcontract::utf8Of(entry.path().filename()), p.directory, p.engineVersion});
+    }
+    std::sort(out.begin(), out.end(), [](const UserTemplate& a, const UserTemplate& b) { return a.name < b.name; });
+    return out;
+}
+
+std::string gameExecutable(const std::string& projectDirectory, const std::string& name) {
+    return joinPath(joinPath(joinPath(joinPath(joinPath(projectDirectory, "build"), kBuildOs), "Release"), "bin"), name + kExeSuffix);
+}
+
+std::string findOnPath(const std::string& program) {
+    const char* path = std::getenv("PATH");
+    if (!path) return {};
+#ifdef _WIN32
+    const char separator = ';';
+    const std::vector<std::string> extensions = {".exe", ".cmd", ".bat"};
+#else
+    const char separator = ':';
+    const std::vector<std::string> extensions = {""};
+#endif
+    const std::string all = path;
+    for (size_t from = 0; from <= all.size();) {
+        const size_t end = std::min(all.find(separator, from), all.size());
+        if (end > from)
+            for (const std::string& extension : extensions) {
+                const std::string file = joinPath(all.substr(from, end - from), program + extension);
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(mkcontract::pathOf(file), ec)) return file;
+            }
+        from = end + 1;
+    }
+    return {};
+}
+
+std::vector<std::string> findProjects(const std::string& folder, int maxDepth, int maxFolders) {
+    namespace fs = std::filesystem;
+    std::vector<std::string> out;
+    std::vector<std::pair<fs::path, int>> todo{{mkcontract::pathOf(folder), 0}};
+    for (size_t at = 0; at < todo.size() && at < static_cast<size_t>(maxFolders); ++at) { // breadth first: the nearest ones first
+        const fs::path dir = todo[at].first;
+        const int depth = todo[at].second;
+        std::error_code ec;
+        if (fs::is_regular_file(dir / mkcontract::kProjectFile, ec)) {
+            out.push_back(normalizeDirectory(mkcontract::utf8Of(dir)));
+            continue;
+        }
+        if (depth >= maxDepth || (fs::is_regular_file(dir / "VERSION", ec) && fs::is_regular_file(dir / "tools" / "new_project.ps1", ec))) continue;
+        for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code one;
+            if (it->is_symlink(one) || !it->is_directory(one)) continue;
+            const std::string name = mkcontract::utf8Of(it->path().filename());
+            if (name.empty() || name[0] == '.' || name == "build" || name == "export" || name == "node_modules") continue;
+            todo.push_back({it->path(), depth + 1});
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 bool readEngine(const std::string& directory, Engine& out) {
     out = Engine{};
     out.directory = normalizeDirectory(directory);
@@ -546,6 +615,14 @@ void Catalog::load(const std::string& extraEngine) {
     for (const std::string& dir : mkcontract::addedEngines()) candidates.push_back(dir);
     for (const Project& p : m_projects) {
         if (!p.valid) continue;
+        for (const std::string& dir : engineCandidates(p)) {
+            Engine e;
+            if (readEngine(dir, e)) { candidates.push_back(dir); break; }
+        }
+    }
+    for (const UserTemplate& t : userTemplates()) { // a template needs its engine even when no project uses it
+        Project p;
+        if (!readProject(t.directory, p)) continue;
         for (const std::string& dir : engineCandidates(p)) {
             Engine e;
             if (readEngine(dir, e)) { candidates.push_back(dir); break; }

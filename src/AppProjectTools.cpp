@@ -155,6 +155,16 @@ void App::openDuplicate(const Project& p) {
     std::string name = p.name + "Copy";
     for (int n = 2; mkcontract::pathExists(pathJoin(m_copyLocation, name)); ++n) name = p.name + "Copy" + std::to_string(n);
     std::snprintf(m_copyName, sizeof m_copyName, "%s", name.c_str());
+    m_saveTemplate = false;
+    m_openDuplicate = true;
+}
+
+void App::openSaveTemplate(const Project& p) {
+    m_toolsProject = p.directory;
+    std::string name = p.name;
+    for (int n = 2; mkcontract::pathExists(pathJoin(templatesRoot(), name)); ++n) name = p.name + std::to_string(n);
+    std::snprintf(m_copyName, sizeof m_copyName, "%s", name.c_str());
+    m_saveTemplate = true;
     m_openDuplicate = true;
 }
 
@@ -165,30 +175,37 @@ void App::duplicateDialog() {
     }
     if (!beginDialog("##duplicate", ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) return;
     const float width = 480.0f * ImGui::GetStyle().FontScaleDpi;
-    dialogTitle(trf("Duplicate %s", folderName(m_toolsProject).c_str()));
+    dialogTitle(trf(m_saveTemplate ? "Save %s as a template" : "Duplicate %s", folderName(m_toolsProject).c_str()));
     ImGui::TextColored(theme::gray(11), "%s", tr("Name"));
     ImGui::SetNextItemWidth(width);
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     ImGui::InputText("##name", m_copyName, sizeof m_copyName, ImGuiInputTextFlags_AutoSelectAll);
-    ImGui::TextColored(theme::gray(11), "%s", tr("Location"));
-    ImGui::SetNextItemWidth(width - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x);
-    ImGui::InputText("##location", m_copyLocation, sizeof m_copyLocation);
-    ImGui::SameLine();
-    if (iconButton(kIconFolder, tr("Location"))) pickFolder(9);
-    const std::string target = pathJoin(m_copyLocation, m_copyName);
+    if (!m_saveTemplate) {
+        ImGui::TextColored(theme::gray(11), "%s", tr("Location"));
+        ImGui::SetNextItemWidth(width - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x);
+        ImGui::InputText("##location", m_copyLocation, sizeof m_copyLocation);
+        ImGui::SameLine();
+        if (iconButton(kIconFolder, tr("Location"))) pickFolder(9);
+    }
+    const std::string target = pathJoin(m_saveTemplate ? templatesRoot() : std::string(m_copyLocation), m_copyName);
     const bool nameOk = validGameName(m_copyName), exists = nameOk && mkcontract::pathExists(target);
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
     if (!nameOk) ImGui::TextColored(theme::danger(), "%s", tr("Start with a letter; letters, digits and _ only (it becomes the exe name)."));
     else if (exists) ImGui::TextColored(theme::warning(), "%s", trf("%s already exists. Choose another name or location.", target.c_str()).c_str());
-    else ImGui::TextDisabled("%s", tr("The copy starts without the builds and without the git history."));
+    else ImGui::TextDisabled("%s", m_saveTemplate ? tr("New Project can start from it: the project as it is now, without builds and git history.")
+                                                  : tr("The copy starts without the builds and without the git history."));
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
     bool close = false;
-    ImGui::BeginDisabled(!nameOk || exists || !m_copyLocation[0] || m_job.running());
-    if (actionButton(kIconCopy, tr("Duplicate"), true)) {
-        if (startJob(jobSpec(trf("Duplicate %s", folderName(m_toolsProject).c_str()),
-                             {managerExe(), "--duplicate", m_toolsProject, "--name", m_copyName, "--path", m_copyLocation}, mkkit::StopMode::Ask, jobKey({"duplicate", target}))))
+    ImGui::BeginDisabled(!nameOk || exists || (!m_saveTemplate && !m_copyLocation[0]) || m_job.running());
+    if (actionButton(kIconCopy, m_saveTemplate ? tr("Save Template") : tr("Duplicate"), true)) {
+        const std::string label = trf(m_saveTemplate ? "Save %s as a template" : "Duplicate %s", folderName(m_toolsProject).c_str());
+        if (m_saveTemplate) {
+            startJob(jobSpec(label, {managerExe(), "--save-template", m_toolsProject, "--name", m_copyName}, mkkit::StopMode::Ask, jobKey({"savetemplate", m_copyName})));
+        } else if (startJob(jobSpec(label, {managerExe(), "--duplicate", m_toolsProject, "--name", m_copyName, "--path", m_copyLocation}, mkkit::StopMode::Ask,
+                                    jobKey({"duplicate", target})))) {
             m_jobAdd = target;
+        }
         close = true;
     }
     ImGui::EndDisabled();

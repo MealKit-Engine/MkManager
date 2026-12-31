@@ -14,6 +14,7 @@ namespace mkmanager {
 
 struct GitState {
     bool known = false;    // git could tell
+    std::string branch;    // the one checked out, blank when none (a commit checked out)
     int changed = 0;       // files changed, new or deleted since the last commit
     int ahead = 0;         // commits the upstream doesn't have
     bool upstream = false; // the branch has one: without it nothing can be sent

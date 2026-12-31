@@ -94,7 +94,7 @@ void App::statusBar() {
     if (m_job.running()) {
         mkkit::JobLine line;
         line.progress = m_job.progress();
-        // "what" is a text of GitProgress.cpp and SyncGlue.cpp, of install.ps1: trn("Downloading"), or of the engine's new_project.ps1:
+        // "what" is a text of GitProgress.cpp and SyncGlue.cpp, of install.ps1: trn("Downloading"), trn("Checking files"), or of the engine's new_project.ps1:
         // trn("Getting the template") trn("Copying files") trn("Adding modules"); engines up to 0.9.74 give their last printed line
         const std::string name = line.progress.what.empty() ? m_job.label() + "..." : m_job.label() + ": " + tr(line.progress.what.c_str());
         line.name = name.c_str();

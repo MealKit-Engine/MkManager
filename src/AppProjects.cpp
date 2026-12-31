@@ -204,10 +204,12 @@ void App::projectList(bool busy) {
                 requestRow(p.directory, RowAction::Sync);
             }
             ImGui::EndDisabled();
-            // What only this PC has, left of the button that sends it
-            if (const GitState git = m_git.state(p.directory); !git.quiet()) {
-                std::string text;
-                if (git.changed > 0) text = trf("%d changed", git.changed);
+            // What only this PC has, left of the button that sends it; a branch other than the main one is named too
+            const GitState git = m_git.state(p.directory);
+            const bool sideBranch = !git.branch.empty() && git.branch != "main" && git.branch != "master";
+            if (!git.quiet() || sideBranch) {
+                std::string text = sideBranch ? ellipsize(git.branch, 160.0f * dpi) : std::string();
+                if (git.changed > 0) text += (text.empty() ? "" : ", ") + trf("%d changed", git.changed);
                 if (git.ahead > 0) text += (text.empty() ? "" : ", ") + trf("%d to send", git.ahead);
                 theme::FontScope font(theme::kBody);
                 const ImVec2 size = ImGui::CalcTextSize(text.c_str());
@@ -403,8 +405,17 @@ void App::projectList(bool busy) {
 bool App::importProject(const std::string& folder) {
     Project p;
     if (!readProject(folder, p)) {
-        setStatus(trf("%s has no mealkit.project", folder.c_str()), true);
-        return false;
+        // A folder that holds games: all of them (the list keeps the last ones added first, so from the end)
+        std::vector<std::string> found = findProjects(folder);
+        if (found.empty()) {
+            setStatus(trf("%s has no mealkit.project", folder.c_str()), true);
+            return false;
+        }
+        if (found.size() > mkcontract::kMaxRecent) found.resize(mkcontract::kMaxRecent);
+        for (auto it = found.rbegin(); it != found.rend(); ++it) m_catalog.addRecent(*it);
+        m_selected = found.front();
+        setStatus(trf("Imported %d projects", static_cast<int>(found.size())), false);
+        return true;
     }
     m_catalog.addRecent(p.directory);
     m_selected = p.directory;
@@ -455,7 +466,19 @@ void App::engineMenu(const Engine& e, const std::vector<std::string>& users) {
     ImGui::BeginDisabled(!users.empty() || m_job.running());
     if (ImGui::MenuItem(iconLabel(kIconCancel, tr("Remove from this PC...")).c_str())) m_confirmEngineRemove = e.directory;
     ImGui::EndDisabled();
+    ImGui::BeginDisabled(m_job.running());
+    if (ImGui::MenuItem(iconLabel(kIconSearch, tr("Check Files")).c_str()))
+        startJob(jobSpec(trf("Check engine %s", e.version.c_str()), powershellArgs(installerScript(), {"verifyengine", "-Version", e.version, "-Root", enginesRoot()}),
+                         mkkit::StopMode::Ask, jobKey({"verifyengine", e.version})));
+    if (!releaseIndex().empty() && ImGui::MenuItem(iconLabel(kIconSync, tr("Repair")).c_str())) repairEngine(e.version);
+    ImGui::EndDisabled();
     if (!users.empty()) tip(inUse);
+}
+
+void App::repairEngine(const std::string& version) {
+    startJob(jobSpec(trf("Repair engine %s", version.c_str()),
+                     powershellArgs(installerScript(), withPreview({"repairengine", "-Index", releaseIndex(), "-Version", version, "-Root", enginesRoot()})),
+                     mkkit::StopMode::Ask, jobKey({"repairengine", version})));
 }
 
 void App::enginesTab() {

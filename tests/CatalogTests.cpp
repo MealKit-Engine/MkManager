@@ -1018,7 +1018,8 @@ void testRecords(const fs::path& root) {
 void testGitState(const fs::path& root) {
     const GitState s = parseGitState("# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n1 .M N... 100644 100644 100644 a a x.txt\n"
                                      "2 R. N... 100644 100644 100644 a a R100 y\tz\n? new.txt\nu UU N... 1 1 1 1 a a a c.txt\n! ignored\n");
-    CHECK(s.known && s.upstream && s.ahead == 2 && s.changed == 4 && !s.quiet());
+    CHECK(s.known && s.upstream && s.ahead == 2 && s.changed == 4 && !s.quiet() && s.branch == "main");
+    CHECK(parseGitState("# branch.oid abc\n# branch.head (detached)\n").branch.empty());
     CHECK(!parseGitState("fatal: not a git repository\n").known);
     // On a real repository, read by the thread
     fs::create_directories(root);
@@ -1133,6 +1134,34 @@ void testSupport(const fs::path& root) {
     CHECK(fs::exists(staged / "crash/MkFx/2026-01-01_10-00.zip"));
 }
 
+// A folder of games, the user's templates and the game a Release build makes
+void testFindProjects(const fs::path& root) {
+    write(root / "disk" / "games" / "One" / "mealkit.project", "@format project 1\nname One\n");
+    write(root / "disk" / "games" / "One" / "inner" / "mealkit.project", "@format project 1\nname Inner\n"); // a project's own folders aren't searched
+    write(root / "disk" / "Two" / "mealkit.project", "@format project 1\nname Two\n");
+    write(root / "disk" / ".hidden" / "H" / "mealkit.project", "name H\n");
+    write(root / "disk" / "games" / "build" / "B" / "mealkit.project", "name B\n");
+    write(root / "disk" / "engine" / "VERSION", "0.9.0\n");
+    write(root / "disk" / "engine" / "tools" / "new_project.ps1", "#\n");
+    write(root / "disk" / "engine" / "samples" / "s" / "mealkit.project", "name s\n"); // an engine's samples aren't the user's games
+    write(root / "disk" / "a" / "b" / "c" / "d" / "e" / "mealkit.project", "name Deep\n");
+    const std::vector<std::string> found = findProjects(str(root / "disk"));
+    CHECK(found.size() == 2);
+    if (found.size() == 2) CHECK(sameDirectory(found[0], str(root / "disk" / "Two")) && sameDirectory(found[1], str(root / "disk" / "games" / "One")));
+    CHECK(findProjects(str(root / "disk" / "Two")).size() == 1);
+    CHECK(findProjects(str(root / "nothing")).empty());
+
+    write(root / "templates" / "Mine" / "mealkit.project", "@format project 1\nname Old\nengineVersion 0.9.0\n");
+    write(root / "templates" / "NotOne" / "readme.txt", "x");
+    const std::vector<UserTemplate> mine = userTemplates(str(root / "templates"));
+    CHECK(mine.size() == 1 && mine[0].name == "Mine" && mine[0].engineVersion == "0.9.0");
+
+    const std::string exe = gameExecutable(str(root / "disk" / "Two"), "Two");
+    CHECK(exe.find("Release") != std::string::npos && exe.find(std::string("Two") + mkmanager::kExeSuffix) != std::string::npos);
+    CHECK(findOnPath("mkmanager-no-such-program").empty());
+    CHECK(!findOnPath("cmake").empty() || !findOnPath("git").empty());
+}
+
 int main() {
     const fs::path root = fs::temp_directory_path() / "mkmanager_tests";
     std::error_code ec;
@@ -1164,6 +1193,7 @@ int main() {
     testExports(root / "exports");
     testSupport(root);
     testSelfUpdate(root / "selfupdate");
+    testFindProjects(root / "find");
     fs::remove_all(root, ec);
     std::printf(g_failures ? "FAILED (%d)\n" : "PASS\n", g_failures);
     return g_failures ? 1 : 0;
