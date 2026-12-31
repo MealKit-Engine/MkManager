@@ -31,6 +31,7 @@
 #include <mkcontract/User.h>
 
 
+#include <mkkit/Crash.h>
 #include <mkkit/SdlApp.h>
 
 #include <SDL3/SDL.h>
@@ -673,6 +674,7 @@ int main(int argc, char** argv) {
         trackPlacement(window, normal);
         if (placement.maximized) SDL_MaximizeWindow(window);
     };
+    std::string crashReport;
     hooks.start = [&](const mkkit::SdlAppHost& host) {
         app.window = host.window;
         app.iconFont = host.iconFont;
@@ -684,6 +686,7 @@ int main(int argc, char** argv) {
         app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
         if (!common.lang.empty()) mkmanager::setLanguage(common.lang);
         if (updated) app.showUpdated();
+        app.showCrash(crashReport);
         if (enginesTab) app.showEngines();
         if (toolsTab) app.showToolsPage();
         if (settings) app.showSettings();
@@ -725,6 +728,8 @@ int main(int argc, char** argv) {
         std::error_code ec;
         if (!ownFolder.empty()) std::filesystem::remove(mkcontract::pathOf(ownFolder), ec); // only when empty
     };
+    // Installed here and not by runSdlApp: there is no layout to name the folder after
+    crashReport = mkkit::installCrashReports("MkManager", MKMANAGER_VERSION, common.userDir("MealKit Manager"));
     // One window: there is no layout to save
     return mkkit::runSdlApp({.title = "MkManager", .width = 1100, .height = 680, .screen = mkkit::Screen::Occasional,
                              .iconPng = mkmanager::kManagerLogoPng, .iconPngSize = sizeof(mkmanager::kManagerLogoPng)}, common, hooks);
