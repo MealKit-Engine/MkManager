@@ -892,7 +892,7 @@ void App::projectMenu(const Project& p, bool busy) {
     if (isGitProject(p.directory) && ImGui::MenuItem(tr("Back to main"))) requestRow(p.directory, RowAction::BackToMain);
     if (repoUsesLfs(p.directory) && ImGui::MenuItem(tr("Locks..."))) requestRow(p.directory, RowAction::Locks);
     ImGui::EndDisabled();
-    ImGui::BeginDisabled(busy || !p.valid || !m_catalog.engineFor(p));
+    ImGui::BeginDisabled(busy || !p.valid || p.engine.empty() || !m_catalog.engineFor(p));
     if (ImGui::MenuItem(tr("Play"), m_shell.commands.shortcutOf("Play").c_str())) requestRow(p.directory, RowAction::Play);
     if (!m_codeEditor.empty() && ImGui::MenuItem(tr("Open in Code Editor"))) requestRow(p.directory, RowAction::Code);
     ImGui::EndDisabled();

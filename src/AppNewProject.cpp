@@ -271,7 +271,10 @@ void App::templateCards(const EngineTemplates& templates) {
         const bool hovered = ImGui::IsItemHovered();
         if (ImGui::BeginPopupContextItem("##minemenu")) {
             if (ImGui::MenuItem(tr("Show Folder"))) SDL_OpenURL(("file:///" + t.directory).c_str());
-            if (ImGui::MenuItem(tr("Delete Template"))) m_deleteTemplate = t.name;
+            if (ImGui::BeginMenu(tr("Delete Template"))) { // a second step: it can't be brought back
+                if (ImGui::MenuItem(trf("Delete %s", t.name.c_str()).c_str())) m_deleteTemplate = t.name;
+                ImGui::EndMenu();
+            }
             ImGui::EndPopup();
         }
         ImGui::PopID();
