@@ -109,6 +109,7 @@ public:
     void dropPath(const std::string& path) { m_drops.push_back(path); } // a folder or file dragged into the window (takeDrops)
     void showMods(const std::string& project) { m_askMods = project; } // --mods-dialog <project folder>: the Mods dialog (screen check)
     void showUpdated(); // --updated: says which version this is now
+    void showCrash(const std::string& report); // MkManager ended unexpectedly the last time: says where the report is
     void showEngineInstall(const std::string& version) { m_askEngine = version; } // --ask-engine <version>: the install dialog (screen check)
 
 private:

@@ -145,6 +145,7 @@ Update MkManager automatically = MkManager 자동 업데이트
 Downloads a new version in the background. The next start switches to it. = 새 버전을 백그라운드에서 내려받고, 다음에 시작할 때 바꿔요.
 MkManager %s is ready. It starts the next time you open MkManager. = MkManager %s이(가) 준비됐어요. 다음에 MkManager를 열 때 시작돼요.
 MkManager was updated to %s. = MkManager를 %s(으)로 업데이트했어요.
+MkManager ended unexpectedly the last time. The report is %s (MkQA opens it). = MkManager가 지난번에 갑자기 종료됐어요. 보고서는 %s에 있어요(MkQA로 열 수 있어요).
 This copy doesn't update itself. If a package manager installed it, update it there. = 이 복사본은 스스로 업데이트하지 않아요. 패키지 관리자로 설치했다면 거기에서 업데이트하세요.
 Manager update = Manager 업데이트
 Updated, but the new Manager didn't start: %s = 업데이트했지만 새 Manager가 시작되지 않았습니다: %s

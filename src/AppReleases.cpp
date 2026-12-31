@@ -16,6 +16,10 @@ void App::readReleases() {
 
 void App::showUpdated() { setStatus(trf("MkManager was updated to %s.", MKMANAGER_VERSION), false); }
 
+void App::showCrash(const std::string& report) {
+    if (!report.empty()) setStatus(trf("MkManager ended unexpectedly the last time. The report is %s (MkQA opens it).", report.c_str()), true);
+}
+
 const Release* App::releaseFor(const Project& p) const {
     for (const Release& r : m_previewEngines) // made with a preview: it needs exactly that one
         if (r.version == p.engineVersion) return &r;

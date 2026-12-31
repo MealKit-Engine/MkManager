@@ -2,6 +2,7 @@
 #include "AppShared.h"
 
 #include <mkkit/AppFrame.h>
+#include <mkkit/Crash.h>
 #include "DesktopEntries.h"
 #include "ImageFile.h"
 #include "ManagerLogo.h"
@@ -486,6 +487,7 @@ void App::resetIcon(const std::string& project) {
 }
 
 void App::setStatus(const std::string& text, bool error) {
+    mkkit::crashLog(text, error ? mkkit::CrashLog::Error : mkkit::CrashLog::Info); // goes into a crash report
     m_status = text;
     m_statusError = error;
     m_statusTime = ImGui::GetTime();
