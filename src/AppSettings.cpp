@@ -13,7 +13,7 @@ void App::settingsPopup() {
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x * 0.8f, viewport->WorkSize.y * 0.8f));
     m_settingsShown = false;
-    if (!ImGui::BeginPopupModal("##settings", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) return;
+    if (!beginDialog("##settings", ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) return;
     m_settingsShown = true;
     const float dpi = ImGui::GetStyle().FontScaleDpi;
     // The strip moves in here: the one below can't be clicked while Settings is open, and engines are installed from this page
@@ -32,7 +32,8 @@ void App::settingsPopup() {
         const char* glyph;
         const char* label;
     };
-    const Item items[] = {{SettingsPage::General, kIconSettings, tr("General")}, {SettingsPage::Engines, kIconEngines, tr("Engines")}};
+    const Item items[] = {{SettingsPage::General, kIconSettings, tr("General")}, {SettingsPage::Engines, kIconEngines, tr("Engines")},
+                          {SettingsPage::Support, kIconBuild, tr("Support")}};
     // Nav items: padded off the panel's edges, each label vertically centered with a gap from the left wall
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * dpi, 8.0f * dpi));
     ImGui::BeginChild("##settingsnav", ImVec2(190.0f * dpi, -strip), ImGuiChildFlags_AlwaysUseWindowPadding);
@@ -56,7 +57,8 @@ void App::settingsPopup() {
     ImGui::SameLine();
     ImGui::BeginChild("##settingspage", ImVec2(0, -strip), ImGuiChildFlags_AlwaysUseWindowPadding);
     if (m_settingsPage == SettingsPage::General) generalSettings();
-    else enginesTab();
+    else if (m_settingsPage == SettingsPage::Engines) enginesTab();
+    else supportSettings();
     ImGui::EndChild();
     if (strip > 0.0f) statusBar();
     ImGui::EndPopup();
@@ -66,45 +68,11 @@ void App::generalSettings() {
     pageTitle(tr("General"));
     ImGui::Spacing();
 
-    // Language: the editor settings' language line, shared with the editor and the tools (docs/UX_REVIEW.md 3.4)
-    {
-        const std::string current = language();
-        const char* preview = "English";
-        for (const mkkit::Language& l : mkkit::languages()) // each in its own language, never translated
-            if (l.code == current) preview = l.name.c_str();
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(tr("Language"));
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(200.0f * ImGui::GetStyle().FontScaleDpi);
-        if (ImGui::BeginCombo("##language", preview)) {
-            for (const mkkit::Language& l : mkkit::languages())
-                if (ImGui::Selectable(l.name.c_str(), l.code == current) && l.code != current) {
-                    if (!mkkit::saveLanguage(l.code)) setStatus(trf("Cannot save the language: %s", userDirectory().c_str()), true);
-                }
-            ImGui::EndCombo();
-        }
-        ImGui::SameLine();
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextDisabled("%s", tr("The editor and the tools use the same language."));
-        ImGui::PopTextWrapPos();
-    }
-    // The size of text and controls on top of the display's own scale; this window only
-    {
-        static constexpr int kScales[] = {75, 90, 100, 110, 125, 150, 175, 200};
-        const auto text = [](int percent) { return std::to_string(percent) + "%"; };
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(tr("Size of text and buttons"));
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(110.0f * ImGui::GetStyle().FontScaleDpi);
-        if (ImGui::BeginCombo("##uiscale", text(m_uiScale).c_str())) {
-            for (const int percent : kScales)
-                if (ImGui::Selectable(text(percent).c_str(), percent == m_uiScale)) {
-                    m_uiScale = percent;
-                    writeSetting("uiScale", percent == 100 ? std::string() : std::to_string(percent));
-                }
-            ImGui::EndCombo();
-        }
-    }
+    // Language, theme and sizes: shared with the editor and the tools
+    if (const mkkit::SettingChange change = mkkit::sharedSettings(); change == mkkit::SettingChange::NotSaved) setStatus(mkkit::settingsWriteProblem(), true);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("%s", tr("The editor and the tools use these too."));
+    ImGui::PopTextWrapPos();
     languagePacks();
     ImGui::Spacing();
     ImGui::SeparatorText(tr("New projects"));
@@ -365,7 +333,7 @@ void App::openProject(const Project& project) {
         return;
     }
     if (engine->editorExe.empty()) {
-        setStatus(trf("The editor of engine %s is not built yet - build it on the Engines tab.", engine->version.c_str()), true);
+        setStatus(trf("The editor of engine %s is not built yet - build it in Settings > Engines.", engine->version.c_str()), true);
         return;
     }
     // Found by version: point the engine line at this PC's engine, since the project's build.bat builds with that folder

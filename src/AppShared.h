@@ -4,6 +4,7 @@
 
 #include "App.h"
 #include "SelfUpdate.h"
+#include "Support.h"
 
 #include "Strings.h"
 #include "Theme.h"
@@ -12,7 +13,11 @@
 #include <mkkit/Status.h>
 #include <mkkit/Controls.h>
 #include <mkkit/Projects.h>
+#include <mkkit/Appearance.h>
+#include <mkkit/KitText.h>
 #include <mkkit/Language.h>
+#include <mkkit/Settings.h>
+#include <mkkit/Shell.h>
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -144,7 +149,9 @@ inline mkkit::JobSpec quietJob(std::string label, std::vector<std::string> args,
 inline std::string defaultProjectLocation() {
     const std::string saved = readSetting("newProjectPath");
     if (!saved.empty()) return saved;
-    if (const char* docs = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS)) return pathJoin(docs, "MealKit");
+    // Some desktops have no Documents folder: the home folder then
+    for (const SDL_Folder folder : {SDL_FOLDER_DOCUMENTS, SDL_FOLDER_HOME})
+        if (const char* found = SDL_GetUserFolder(folder)) return pathJoin(found, "MealKit");
     return {};
 }
 

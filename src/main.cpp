@@ -1,5 +1,5 @@
 // MkManager executable: SDL3 window + SDL_Renderer + Dear ImGui (same framework as the MkAudio tool). The actual screen is App.
-//   MkManager [--engine <engine folder>] [--lang <code>] [--frames N --capture <png>]   (--new-dialog: open [New Project], --settings / --engines: open Settings at General / Engines, --tools: start on the Tools page)
+//   MkManager [--engine <engine folder>] [--lang <code>] [--frames N --capture <png>]   (--new-dialog: open [New Project], --settings / --engines: open Settings at General / Engines, --tools: start on the Tools page, --learn: on the Learn page, --support: Settings at Support)
 //   MkManager --list      prints project/engine/tool lists without a window (for tests/scripts)
 //   MkManager [--engine <engine>] --new <name> --path <location> [--template arena|empty|empty2d|coop|racing|<sample repo address or folder>] [--modules a,b]   new project without a window (same script as the screen's [New Project])
 //   MkManager --get <git address> [--path <location>]       clones a game, adds it to the list and installs the engine version it needs
@@ -86,7 +86,7 @@ int newProject(mkmanager::Catalog& catalog, const std::string& name, const std::
         return 1;
     }
     catalog.addRecent(mkcontract::joinPath(path, name));
-    std::printf("created %s\\%s with engine %s\n", path.c_str(), name.c_str(), engine.version.c_str());
+    std::printf("created %s with engine %s\n", mkcontract::joinPath(path, name).c_str(), engine.version.c_str());
     return 0;
 }
 
@@ -533,7 +533,7 @@ bool onSomeDisplay(const Placement& p) {
 int main(int argc, char** argv) {
     std::string engine, newName, newPath, newTemplate, newModules, open;
     mkkit::CommonArgs common; // --frames, --capture, --lang (mkkit/AppFrame.h)
-    bool list = false, releases = false, enginesTab = false, toolsTab = false, settings = false, newDialog = false, noLaunch = false, uninstall = false, assumeYes = false, getDialog = false, loginOnly = false, logoutOnly = false, loginDialog = false, accountDialog = false, updated = false;
+    bool support = false, learn = false, list = false, releases = false, enginesTab = false, toolsTab = false, settings = false, newDialog = false, noLaunch = false, uninstall = false, assumeYes = false, getDialog = false, loginOnly = false, logoutOnly = false, loginDialog = false, accountDialog = false, updated = false;
     std::string lockWhat, lockFolder, lockPath, locksDialogFolder;
     bool lockForce = false;
     std::string historyWhat, historyFolder, historyArg1, historyArg2, historyDialogFolder;
@@ -580,6 +580,8 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--engines") == 0) enginesTab = true;
         else if (std::strcmp(argv[i], "--tools") == 0) toolsTab = true;
         else if (std::strcmp(argv[i], "--settings") == 0) settings = true;
+        else if (std::strcmp(argv[i], "--support") == 0) support = true;
+        else if (std::strcmp(argv[i], "--learn") == 0) learn = true;
         else if (std::strcmp(argv[i], "--new-dialog") == 0) newDialog = true;
         else if (std::strcmp(argv[i], "--get-dialog") == 0) getDialog = true;
         else if (std::strcmp(argv[i], "--locks") == 0 && i + 1 < argc) lockWhat = "list", lockFolder = argv[++i];
@@ -624,6 +626,7 @@ int main(int argc, char** argv) {
     if (!tagsFolder.empty()) return tagsCommand(tagsFolder, setTags ? &tagsText : nullptr);
     if (jobsNumber >= 0) return printJobs(jobsNumber);
     if (!syncFolder.empty()) return syncCommand(syncFolder, syncChoices, syncAbort);
+    mkmanager::applyProxy(mkmanager::readSetting("proxy"));
     mkmanager::applyBuildCache(); // the sync's game build and every other job below inherit the team cache
     if (!shareFolder.empty()) return shareCommand(shareBack, shareFolder, shareTitle);
     if (!historyWhat.empty()) return historyCommand(historyWhat, historyFolder, historyArg1, historyArg2, historyLimit);
@@ -658,6 +661,7 @@ int main(int argc, char** argv) {
     Placement placement, normal;
     mkmanager::App app;
     mkkit::SdlAppHooks hooks;
+    std::string ownFolder;
     hooks.beforeShow = [&](SDL_Window* window) {
         if (!automated) placement = loadPlacement();
         if (!placement.valid()) return;
@@ -675,13 +679,16 @@ int main(int argc, char** argv) {
         app.renderer = host.renderer;
         app.syncDesktopEntries = !automated && !std::getenv("MEALKIT_USER_DIR");
         app.selfUpdate = !automated && mkmanager::installedCopy();
-        app.init(engine, common.userDir("MealKit Manager")); // the settings folder keeps its first name
+        ownFolder = common.userDir("MealKit Manager"); // the settings folder keeps its first name
+        app.init(engine, ownFolder);
         app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
         if (!common.lang.empty()) mkmanager::setLanguage(common.lang);
         if (updated) app.showUpdated();
         if (enginesTab) app.showEngines();
         if (toolsTab) app.showToolsPage();
         if (settings) app.showSettings();
+        if (support) app.showSupport();
+        if (learn) app.showLearnPage();
         if (newDialog) app.showNewProject();
         if (getDialog) app.showGetGame();
         if (loginDialog) app.showLogin();
@@ -710,11 +717,13 @@ int main(int argc, char** argv) {
         if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) app.focusGained();
         if (event.type == SDL_EVENT_DROP_FILE && event.drop.data) app.dropPath(event.drop.data);
     };
-    hooks.uiScale = [&] { return app.uiScale(); };
     hooks.frame = [&](double) { app.frame(); };
     hooks.done = [&] { return app.quitRequested; };
     hooks.stop = [&] {
         if (!automated) savePlacement(app.window, normal);
+        // SDL makes the folder when asked for it; with nothing written there it goes again
+        std::error_code ec;
+        if (!ownFolder.empty()) std::filesystem::remove(mkcontract::pathOf(ownFolder), ec); // only when empty
     };
     // One window: there is no layout to save
     return mkkit::runSdlApp({.title = "MkManager", .width = 1100, .height = 680, .screen = mkkit::Screen::Occasional,

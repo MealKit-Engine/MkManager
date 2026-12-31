@@ -167,6 +167,16 @@ try {
     [IO.File]::WriteAllText((Join-Path $package "strings/ko.txt"), "two")
     & $shell -NoProfile -ExecutionPolicy Bypass -File $installer self -From $package -To $manager | Out-Null
     Check ($LASTEXITCODE -eq 0 -and [IO.File]::ReadAllText((Join-Path $manager "strings/ko.txt")) -eq "two" -and -not (Test-Path (Join-Path $manager "strings/strings"))) "and replaces them"
+    # pack: any folder as it is (the diagnostics file), over a file of that name
+    $staged = Join-Path $root "mealkit-diagnostics"
+    New-Item -ItemType Directory (Join-Path $staged "build") | Out-Null
+    [IO.File]::WriteAllText((Join-Path $staged "build/info.txt"), "x")
+    $zip = Join-Path $root "diagnostics.zip"
+    [IO.File]::WriteAllText($zip, "old")
+    & $shell -NoProfile -ExecutionPolicy Bypass -File $installer pack -From $staged -Out $zip | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $entries = @(); if ($LASTEXITCODE -eq 0) { $archive = [IO.Compression.ZipFile]::OpenRead($zip); $entries = @($archive.Entries.FullName); $archive.Dispose() }
+    Check ($entries -contains "mealkit-diagnostics/build/info.txt") "a folder is packed as it is"
 } finally {
     $listener.Stop()
     $server.Stop()

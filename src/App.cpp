@@ -17,6 +17,7 @@ void App::buildCommands(const std::string& userDir) {
     const auto list = [this] { return m_listFocused; };
     const auto onSelected = [selected, idle] { const Project* p = selected(); return p && p->valid && idle(); };
     using namespace mkkit::keys;
+    m_shell.help = {.page = "manual/tools.html", .section = {}, .panels = {}, .about = std::string("MkManager ") + MKMANAGER_VERSION}; // Shift+F1
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("New Project"), .chord = kNew, .enabled = idle, .run = [this] { m_openNew = true; }, .section = trn("File")},
         {.name = trn("Sign in to GitHub"), .enabled = idle, .run = [this] { m_openLogin = true; }, .section = trn("File")},
@@ -46,6 +47,7 @@ void App::buildCommands(const std::string& userDir) {
          .flags = mkkit::kWhileTyping},
         {.name = trn("Projects"), .chord = ImGuiMod_Ctrl | ImGuiKey_1, .run = [this] { m_page = Page::Projects; }, .section = trn("View")},
         {.name = trn("Tools"), .chord = ImGuiMod_Ctrl | ImGuiKey_2, .run = [this] { m_page = Page::Tools; }, .section = trn("View")},
+        {.name = trn("Learn"), .chord = ImGuiMod_Ctrl | ImGuiKey_3, .run = [this] { m_page = Page::Learn; }, .section = trn("View")},
         {.name = trn("Refresh"), .chord = kRefresh, .run = [this] { reload(); }, .section = trn("View")},
     });
 }
@@ -84,7 +86,13 @@ void App::init(const std::string& extraEngine, const std::string& userDir) {
     static constexpr auto text = [](const auto& bytes) { return std::string_view(reinterpret_cast<const char*>(bytes), sizeof(bytes)); };
     mkkit::embedStrings({{"ko", text(kKoreanText)}, {"ko", text(kKoreanKitText)}}); // CMakeLists.txt says why
     mkkit::loadLanguage();
-    if (const int percent = std::atoi(readSetting("uiScale").c_str()); percent > 0) m_uiScale = static_cast<int>(mkkit::clampUiScale(static_cast<float>(percent) / 100.0f) * 100.0f + 0.5f);
+    // Up to 0.15 the window had a size of its own: it becomes the size of everything, unless one is set already
+    if (const int percent = std::atoi(readSetting("uiScale").c_str()); percent > 0 && !userDir.empty()) {
+        mkkit::Appearance look = mkkit::readAppearance();
+        if (look.scale == 1.0f) look.scale = mkkit::clampUiScale(static_cast<float>(percent) / 100.0f);
+        if (mkkit::saveAppearance(look)) writeSetting("uiScale", {});
+    }
+    std::snprintf(m_proxy, sizeof(m_proxy), "%s", readSetting("proxy").c_str());
     m_previewReleases = readSetting("previewReleases") == "on";
     m_job.keepHistory(jobsFile());
     m_job.wake = [] {
@@ -146,7 +154,8 @@ void App::frame() {
     }
     m_job.startNext(); // installs that waited for it
     takeStagedUpdate();
-    if (!m_toolchainRequested && !m_job.running()) {
+    // Not for an approved picture (tests/window): what this PC has, and how far a job got, would differ from one machine to the next
+    if (!m_toolchainRequested && !m_job.running() && !mkkit::goldenRun()) {
         m_toolchainRequested = true;
         if (m_job.start(quietJob(tr("Toolchain check"), powershellArgs(installerScript(), {"check"})))) m_jobChecksToolchain = true;
     }
@@ -157,7 +166,7 @@ void App::frame() {
             m_job.start(quietJob(tr("GitHub picture"), powershellArgs(installerScript(), {"avatar", "-Name", m_avatarFor, "-Out", avatarFile()})))) m_jobAvatar = true;
     }
     // Release list at start too: the [Projects] tab offers the engine a project is missing
-    if (!m_releasesFetched && !m_job.running() && !releaseIndex().empty()) {
+    if (!m_releasesFetched && !m_job.running() && !releaseIndex().empty() && !mkkit::goldenRun()) {
         m_releasesFetched = true;
         m_releasesTime = SDL_GetTicks();
         if (m_job.start(quietJob(tr("Engine list"), powershellArgs(installerScript(), {"list", "-Index", releaseIndex()})))) m_jobListsReleases = true;
@@ -167,6 +176,7 @@ void App::frame() {
             if (r.version == m_askEngine) requestEngineInstall(r);
         m_askEngine.clear();
     }
+    takeSupportFiles();
     drawWindow();
 }
 
@@ -375,6 +385,14 @@ void App::finishJob() {
         m_statusFolder = std::filesystem::path(mkcontract::pathOf(word(1))).parent_path().string();
         if (const std::string project = word(2); !project.empty()) m_catalog.removeRecent(project);
     }
+    if (what == "diagnostics") {
+        std::error_code ec;
+        std::filesystem::remove_all(mkcontract::pathOf(word(2)), ec);
+        if (ok) {
+            setStatus(trf("Saved to %s", word(1).c_str()), false);
+            m_statusFolder = mkcontract::utf8Of(mkcontract::pathOf(word(1)).parent_path());
+        }
+    }
     if (what == "export" && ok) {
         if (const std::string folder = exportedFolder(m_job.output()); !folder.empty()) {
             setStatus(trf("Exported to %s", folder.c_str()), false);
@@ -516,6 +534,7 @@ void App::drawWindow() {
         switch (m_page) {
         case Page::Projects: projectsTab(); break;
         case Page::Tools: toolsTab(); break;
+        case Page::Learn: learnTab(); break;
         }
     }
     ImGui::EndChild();
@@ -595,7 +614,8 @@ void App::header() {
         const char* label;
         std::string keys;
     };
-    const Item items[] = {{Page::Projects, tr("Projects"), m_shell.commands.shortcutOf("Projects")}, {Page::Tools, tr("Tools"), m_shell.commands.shortcutOf("Tools")}};
+    const Item items[] = {{Page::Projects, tr("Projects"), m_shell.commands.shortcutOf("Projects")}, {Page::Tools, tr("Tools"), m_shell.commands.shortcutOf("Tools")},
+                          {Page::Learn, tr("Learn"), m_shell.commands.shortcutOf("Learn")}};
     for (const Item& item : items) {
         const bool current = m_page == item.page;
         const float padX = 10.0f * dpi;

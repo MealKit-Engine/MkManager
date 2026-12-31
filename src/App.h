@@ -14,6 +14,7 @@
 #include "Sync.h"
 
 #include <mkcontract/Modules.h>
+#include <mkkit/FileDialog.h>
 #include <mkkit/ProjectIcons.h>
 #include <mkkit/Shell.h>
 
@@ -83,6 +84,11 @@ public:
     }
     void showToolsPage() { m_page = Page::Tools; }
     void showSettings() { m_openSettings = true; } // --settings: General
+    void showSupport() {                           // --support: Settings > Support
+        m_openSettings = true;
+        m_settingsPage = SettingsPage::Support;
+    }
+    void showLearnPage() { m_page = Page::Learn; } // --learn
     void showNewProject() { m_openNew = true; }     // --new-dialog
     void showGetGame() { m_openGet = true; }        // --get-dialog
     void showLogin() { m_openLogin = true; }        // --login-dialog
@@ -101,13 +107,12 @@ public:
     void showRowDialog(const std::string& name, const std::string& folder);
     void focusGained(); // the window came to the front: what git has may have changed meanwhile
     void dropPath(const std::string& path) { m_drops.push_back(path); } // a folder or file dragged into the window (takeDrops)
-    float uiScale() const { return static_cast<float>(m_uiScale) / 100.0f; }
     void showMods(const std::string& project) { m_askMods = project; } // --mods-dialog <project folder>: the Mods dialog (screen check)
     void showUpdated(); // --updated: says which version this is now
     void showEngineInstall(const std::string& version) { m_askEngine = version; } // --ask-engine <version>: the install dialog (screen check)
 
 private:
-    enum class Page { Projects, Tools };
+    enum class Page { Projects, Tools, Learn };
     Page m_page = Page::Projects;
     // Commands: shortcuts, palette and the shortcuts window (engine docs/TOOL_DESIGN.md section 4 "Commands")
     void buildCommands(const std::string& userDir);
@@ -115,12 +120,22 @@ private:
     mkkit::Shell m_shell;
     bool m_listFocused = false; // Enter, Delete and F2 act on the focused project list
     void header();
-    // Settings (a modal: General, Engines). Occasional things live here instead of pages
-    enum class SettingsPage { General, Engines };
+    // Settings (a modal: General, Engines, Support). Occasional things live here instead of pages
+    enum class SettingsPage { General, Engines, Support };
     SettingsPage m_settingsPage = SettingsPage::General;
     bool m_openSettings = false;
     void settingsPopup();
     void generalSettings();
+    // Settings > Support (AppSupport.cpp): the file dialog returns on another thread
+    enum class SupportPick { Diagnostics, Export, Import };
+    mkkit::FileDialog m_supportFile;
+    SupportPick m_supportPick = SupportPick::Export;
+    char m_proxy[512] = {};
+    void supportSettings();
+    void takeSupportFiles();
+    void saveDiagnostics(const std::string& file);
+    std::vector<std::pair<std::string, std::string>> diagnosticsTexts() const;
+    void learnTab(); // tutorials, sample games, news (AppNewProject.cpp)
     bool managerUpdateAvailable() const;
     std::string managerUpdateText() const;
     bool managerUpdateReady() const; // downloaded: the next start, or [Restart Now], switches to it
@@ -291,6 +306,7 @@ private:
     void enginesTab();
     void toolsTab();
     void newProjectPopup();
+    void noEngineYet();
     void statusBar();
     void openProject(const Project& project);
     void installEngine(const std::string& version, const std::vector<std::string>& tools = {});
@@ -300,7 +316,6 @@ private:
     std::vector<std::string> m_drops;
     void takeDrops();
     bool importProject(const std::string& folder);
-    int m_uiScale = 100; // percent (manager_settings.txt "uiScale")
     // Engine install asks which tools for that engine come along (docs/UX_REVIEW.md 3.6); straight to installEngine when none fit
     void requestEngineInstall(const Release& release);
     void engineInstallPopup();

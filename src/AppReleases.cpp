@@ -37,7 +37,7 @@ void App::releaseTable() {
         ImGui::TableSetupColumn(tr("Version"), ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("0.00.00  ").x + ImGui::CalcTextSize(tr("preview")).x);
         ImGui::TableSetupColumn(tr("Size"), ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("##notes", ImGuiTableColumnFlags_WidthFixed, notes);
-        ImGui::TableSetupColumn("##install", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Build Editor  ").x * 1.4f);
+        ImGui::TableSetupColumn("##install", ImGuiTableColumnFlags_WidthFixed, actionWidth(kIconDownload, tr("Install")));
         ImGui::TableHeadersRow();
         for (const auto& group : groups) {
             for (const Release* r : group) {
@@ -58,7 +58,7 @@ void App::releaseTable() {
                 const JobState state = jobState(jobKey({"engine", r->version}));
                 if (m_catalog.hasEngineVersion(r->version)) ImGui::TextUnformatted(tr("installed"));
                 else if (state != JobState::None) ImGui::TextDisabled("%s", state == JobState::Waiting ? tr("Waiting") : tr("Installing..."));
-                else if (iconButton(kIconDownload, tr("Install"), true)) requestEngineInstall(*r);
+                else if (actionButton(kIconDownload, tr("Install"))) requestEngineInstall(*r);
                 ImGui::PopID();
             }
         }

@@ -61,7 +61,7 @@
 # A signed index has a "signature" line over the rest of the file. The published index must have one as soon as $indexKeys below has a key.
 # The index is engine tools\release_index.ps1's format 1. url may be https, file:/// or a plain path (local tests); http only on this PC.
 param(
-    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("list", "engine", "removeengine", "notes", "tool", "toolback", "archive", "removetool", "language", "removelanguage", "self", "shortcuts", "check", "setup", "login", "logout", "avatar", "update", "stage", "apply", "uninstall")][string]$Command,
+    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("list", "engine", "removeengine", "notes", "tool", "toolback", "archive", "pack", "removetool", "language", "removelanguage", "self", "shortcuts", "check", "setup", "login", "logout", "avatar", "update", "stage", "apply", "uninstall")][string]$Command,
     [string]$Name = "",
     [string]$Index = "",
     [string]$Version = "",
@@ -82,6 +82,20 @@ if ($env:MEALKIT_INDEX_TEST_KEY) { $indexKeys = @($env:MEALKIT_INDEX_TEST_KEY); 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue" # Invoke-WebRequest's progress bar makes 5.1 downloads very slow
 if (-not $IsLinux) { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }
+# Settings > Support "Proxy": the Manager passes it in HTTPS_PROXY. PowerShell 7, git and curl read it; Windows PowerShell 5.1 has to be told
+if ($PSVersionTable.PSVersion.Major -lt 6 -and ($env:HTTPS_PROXY -or $env:HTTP_PROXY)) {
+    try {
+        $address = if ($env:HTTPS_PROXY) { $env:HTTPS_PROXY } else { $env:HTTP_PROXY }
+        if ($address -notmatch '://') { $address = "http://$address" }
+        $uri = [Uri]$address
+        $web = New-Object Net.WebProxy(("{0}://{1}:{2}" -f $uri.Scheme, $uri.Host, $uri.Port), $true)
+        if ($uri.UserInfo) {
+            $login = $uri.UserInfo.Split(":", 2)
+            $web.Credentials = New-Object Net.NetworkCredential([Uri]::UnescapeDataString($login[0]), [Uri]::UnescapeDataString([string]$login[1]))
+        }
+        [Net.WebRequest]::DefaultWebProxy = $web
+    } catch { Write-Host "[MealKit] The proxy address could not be used." }
+}
 # This OS: the release index tags every engine and tool entry with a "platform" (missing = windows-x64); only this OS's entries are used
 $onLinux = [bool]$IsLinux
 $platform = if ($onLinux) { "linux-x64" } else { "windows-x64" }
@@ -498,10 +512,15 @@ if ($Command -eq "notes") {
     Write-Output "notes`t$Out"
     exit 0
 }
-if ($Command -eq "archive") {
-    if (-not $From -or -not $Out) { Fail "archive needs -From and -Out" }
-    if (-not (Test-Path (Join-Path $From "mealkit.project"))) { Fail "$From has no mealkit.project" }
-    if (Test-Path -LiteralPath $Out) { Fail "$Out already exists." }
+# archive: a project. pack: any folder as it is (the diagnostics file), over a file of that name
+if ($Command -eq "archive" -or $Command -eq "pack") {
+    $isProject = $Command -eq "archive"
+    if (-not $From -or -not $Out) { Fail "$Command needs -From and -Out" }
+    if ($isProject -and -not (Test-Path (Join-Path $From "mealkit.project"))) { Fail "$From has no mealkit.project" }
+    if (Test-Path -LiteralPath $Out) {
+        if ($isProject) { Fail "$Out already exists." }
+        Remove-Item -LiteralPath $Out -Force
+    }
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $base = (Get-Item -LiteralPath $From -Force).FullName.TrimEnd("\", "/")
     $top = Split-Path $base -Leaf
@@ -516,7 +535,7 @@ if ($Command -eq "archive") {
         foreach ($item in $folder.GetFileSystemInfos()) {
             if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Write-Host "[MealKit] Left out (a link): $($item.FullName)"; continue }
             if ($item -is [IO.DirectoryInfo]) {
-                if ($folder.FullName -eq $base -and $item.Name -in @("build", "export", ".upgrade_backup")) { continue }
+                if ($isProject -and $folder.FullName -eq $base -and $item.Name -in @("build", "export", ".upgrade_backup")) { continue }
                 $folders.Push($item)
             } else { $files.Add($item); $total += $item.Length }
         }

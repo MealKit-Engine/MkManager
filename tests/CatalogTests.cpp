@@ -14,6 +14,7 @@
 #include "Lfs.h"
 #include "Records.h"
 #include "SelfUpdate.h"
+#include "Support.h"
 #include "Sync.h"
 
 #include <mkkit/StringsTest.h>
@@ -1086,6 +1087,52 @@ void testExports(const fs::path& root) {
     CHECK(c.size() == 2 && c[0].what == "updated" && c[0].file == "CMakeLists.txt" && c[1].what == "modified" && c[1].file == "build.ps1");
 }
 
+void testSupport(const fs::path& root) {
+    CHECK(withoutProxyCredentials("http://me:secret@proxy:8080") == "http://proxy:8080");
+    CHECK(withoutProxyCredentials("me:secret@proxy:8080") == "proxy:8080");
+    CHECK(withoutProxyCredentials("http://proxy:8080") == "http://proxy:8080");
+
+    const SettingsRoots from{(root / "support/a").string(), (root / "support/a").string()};
+    const SettingsRoots to{(root / "support/b").string(), (root / "support/b").string()};
+    write(root / "support/a/editor_settings.txt", "theme light\n");
+    write(root / "support/a/manager_settings.txt", "proxy http://me:secret@proxy:8080\nnewProjectPath /home/me/games\npreviewReleases on\n");
+    write(root / "support/a/MkFx/shortcuts.txt", "Save = Ctrl+S\n");
+    write(root / "support/a/MkFx/layouts/Wide.ini", "[Window]\n");
+    write(root / "support/a/recent_projects.txt", "/home/me/games/One\n");
+    write(root / "support/a/MkFx/crash/2026-01-01_10-00.zip", "zip");
+    write(root / "support/b/manager_settings.txt", "newProjectPath /other\nproxy http://you:pw@proxy:8080\n");
+
+    const std::string file = (root / "support/settings.mealkit-settings").string();
+    std::string problem;
+    CHECK(exportSettings(from, file, problem));
+    std::string text;
+    mkcontract::readFile(file, text);
+    CHECK(text.find("secret") == std::string::npos && text.find("/home/me/games") == std::string::npos);
+    CHECK(importSettings(to, file, problem) == 4);
+    mkcontract::readFile((root / "support/b/manager_settings.txt").string(), text);
+    CHECK(text.find("newProjectPath /other") != std::string::npos);
+    CHECK(text.find("proxy http://you:pw@proxy:8080") != std::string::npos); // the same address: this PC's password stays
+    CHECK(text.find("previewReleases on") != std::string::npos);
+    CHECK(fs::exists(root / "support/b/MkFx/layouts/Wide.ini"));
+    CHECK(!fs::exists(root / "support/b/recent_projects.txt"));
+
+    // A settings file can't write anywhere else
+    write(root / "support/bad", "MealKit settings 1\n@file 2 ../outside.txt\nxx@file 2 apps/../shortcuts.txt\nxx@file 2 apps/MkFx/run.exe\nxx");
+    CHECK(importSettings(to, (root / "support/bad").string(), problem) == 0);
+    CHECK(!fs::exists(root / "support/outside.txt") && !fs::exists(root / "support/b/MkFx/run.exe"));
+    write(root / "support/cut", "MealKit settings 1\n@file 99 editor_settings.txt\nshort");
+    CHECK(importSettings(to, (root / "support/cut").string(), problem) == -1);
+    CHECK(importSettings(to, (root / "support/a/editor_settings.txt").string(), problem) == -1);
+
+    const fs::path staged = root / "support/staged";
+    CHECK(stageDiagnostics(from, staged.string(), {{"info.txt", "see https://me:token@github.com/x\n"}}, problem));
+    mkcontract::readFile((staged / "info.txt").string(), text);
+    CHECK(text.find("token") == std::string::npos);
+    mkcontract::readFile((staged / "settings/manager_settings.txt").string(), text);
+    CHECK(text.find("secret") == std::string::npos);
+    CHECK(fs::exists(staged / "crash/MkFx/2026-01-01_10-00.zip"));
+}
+
 int main() {
     const fs::path root = fs::temp_directory_path() / "mkmanager_tests";
     std::error_code ec;
@@ -1115,6 +1162,7 @@ int main() {
     testGitState(root / "gitstate");
     testDiskUse(root / "diskuse");
     testExports(root / "exports");
+    testSupport(root);
     testSelfUpdate(root / "selfupdate");
     fs::remove_all(root, ec);
     std::printf(g_failures ? "FAILED (%d)\n" : "PASS\n", g_failures);

@@ -10,6 +10,8 @@ Hub app for the [MealKit](https://github.com/MealKit-Engine/MealKit) tool family
 - **Jobs**: installs, [Get Game...], [Sync] and editor builds run in the background, one after another. The strip at the bottom shows how far they are (bytes, when something is downloaded), [Stop], and [Resume] or [Try Again] afterwards. [Jobs] in the header keeps the last 20 with what they printed.
 - **Settings > Engines**: the engines your projects point to, plus folders you add. [Remove from List] takes one off that no listed project uses; its folder stays. [Remove from this PC...] deletes one the Manager installed. Builds an engine's editor when it is missing. Installs engines from the release index (`scripts/install.ps1`: download, SHA-256 check, extract) without building them, older versions and release notes included.
 - **Updates itself**: the installed copy downloads a newer Manager from the release index in the background (`install.ps1 stage`, into `manager/.update`) and tries whether it starts; the next start puts it in place (`install.ps1 apply`) and goes on as the new version. It waits while another Manager is open, and a failed update leaves the old one working. **Settings > General**: [Restart Now], and [Update MkManager automatically] to turn it off. A copy from a package manager or a build folder never updates itself.
+- **Learn**: links to the manual's tutorials, the sample games of the newest engine (each opens New Project on it) and the release notes of engines, Manager and tools.
+- **Support** (Settings): one diagnostics zip for a bug report, the settings, shortcuts and saved panel layouts of the whole suite in one file to move to another PC (no passwords, no folders of this PC), and a proxy for downloads, sync and builds. Nothing is sent anywhere.
 - **Tools**: every MealKit tool of the release index (MkAudio, MkUI, MkRender, ...) and every installed one in one list, each with one button: install (matched to an installed engine), update, or open with the project picked above the cards. Update All, [Go Back] to the version before (one is kept), uninstall, and Open with Tool on the selected project (installs first when needed). MealKit-MCP (manifest `kind mcp`) has no window: its button copies the command that adds it to Claude Code for that project.
 
 The Manager does not link the engine. It talks to it only through files and command lines, so one Manager works with every engine version:
@@ -19,9 +21,9 @@ The Manager does not link the engine. It talks to it only through files and comm
 | recent and favorite projects (shared with the editor) | `%LOCALAPPDATA%\MealKit\recent_projects.txt`, `favorite_projects.txt` |
 | engines added in the Manager | `%LOCALAPPDATA%\MealKit\engines.txt` |
 | the last finished jobs, for [Jobs] and `--jobs` | `%LOCALAPPDATA%\MealKit\manager_jobs.txt` |
-| the size of text and buttons in percent (Settings > General, this window only) | `%LOCALAPPDATA%\MealKit\manager_settings.txt` (`uiScale`); `previewReleases on` when preview versions are offered; `autoUpdate off` when the Manager doesn't update itself, `updateFailed <version>` for one it doesn't try again |
+| the Manager's own settings | `%LOCALAPPDATA%\MealKit\manager_settings.txt`: `previewReleases on` when preview versions are offered, `autoUpdate off` when the Manager doesn't update itself, `updateFailed <version>` for one it doesn't try again, `proxy <address>` |
 | tags and last opened times of projects | `%LOCALAPPDATA%\MealKit\manager_projects.txt` |
-| language (no line: the system's) and extra tool folders | `%LOCALAPPDATA%\MealKit\editor_settings.txt` (`language`, `toolPath` lines) |
+| language (no line: the system's), theme, sizes and extra tool folders, shared with the editor and the tools | `%LOCALAPPDATA%\MealKit\editor_settings.txt` (`language`, `theme`, `interfaceScale`, `uiScale`, `wayland`, `toolPath` lines) |
 | a project's engine | `mealkit.project`: `engine <folder>`, `engineVersion <version>` |
 | an engine | `VERSION`, `build\Editor\bin\MkEditor.exe`, `tools\new_project.ps1`, `tools\upgrade_project.ps1` |
 | tools | `%LOCALAPPDATA%\MealKit\tools\<tool>\mealkit-tool.txt` |
@@ -85,6 +87,8 @@ MkManager --frames N --capture shot.png            draw N frames, save the last 
 Every action is in one command table: Ctrl+P opens the command palette, F1 lists the shortcuts (click one to change it; kept in `shortcuts.txt` in the app's folder), and `--command <name>` / `--palette <text>` drive them from the command line.
 
 ## Working on it
+
+- `ctest -R golden` compares the window with the approved pictures in `tests/window`; after a change you meant, `MKKIT_GOLDEN_UPDATE=1 ctest -R golden` and look at the pictures before committing them.
 
 - It doesn't link the engine: it talks to the engine, the editor and the tools only through files and command lines, and calls the engine's own scripts (`tools\new_project.ps1`, `upgrade_project.ps1`, `build.bat`) as they are. A feature those scripts lack is built in the engine first.
 - The user folder, tool manifests, module list lines and the live protocol version come from [MealKit-Contract](https://github.com/MealKit-Engine/MealKit-Contract) (`third_party/mkcontract`); change them there and copy a tag in with its `tools/vendor.ps1`.
