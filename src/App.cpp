@@ -18,7 +18,7 @@ void App::buildCommands(const std::string& userDir) {
     const auto list = [this] { return m_listFocused; };
     const auto onSelected = [selected, idle] { const Project* p = selected(); return p && p->valid && idle(); };
     using namespace mkkit::keys;
-    m_shell.help = {.page = "manual/tools.html", .section = {}, .panels = {}, .about = std::string("MkManager ") + MKMANAGER_VERSION}; // Shift+F1
+    m_shell.help = {.page = "manual/manager.html", .section = {}, .panels = {}, .about = std::string("MkManager ") + MKMANAGER_VERSION}; // Shift+F1
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("New Project"), .chord = kNew, .enabled = idle, .run = [this] { m_openNew = true; }, .section = trn("File")},
         {.name = trn("Sign in to GitHub"), .enabled = idle, .run = [this] { m_openLogin = true; }, .section = trn("File")},
