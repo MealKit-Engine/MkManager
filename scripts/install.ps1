@@ -354,7 +354,7 @@ function Make-Shortcut([string]$folder, [string]$exe) {
     if ($onLinux) {
         New-Item -ItemType Directory -Force $folder | Out-Null
         $link = Join-Path $folder "mealkit-mkmanager.desktop"
-        $text = "[Desktop Entry]`nType=Application`nName=MkManager`nComment=Install MealKit engines and tools, open projects`nExec=`"$exe`"`nPath=$(Split-Path $exe -Parent)`nIcon=$(Join-Path (Split-Path $exe -Parent) "MkManager.png")`nTerminal=false`nCategories=Development;`nStartupNotify=true`nStartupWMClass=MkManager`n" # StartupWMClass: SDL uses the exe name as the Wayland app_id and X11 class; GNOME matches it for the dock icon
+        $text = "[Desktop Entry]`nType=Application`nName=MkManager`nComment=Install MealKit Engine versions and tools, open projects`nExec=`"$exe`"`nPath=$(Split-Path $exe -Parent)`nIcon=$(Join-Path (Split-Path $exe -Parent) "MkManager.png")`nTerminal=false`nCategories=Development;`nStartupNotify=true`nStartupWMClass=MkManager`n" # StartupWMClass: SDL uses the exe name as the Wayland app_id and X11 class; GNOME matches it for the dock icon
         [IO.File]::WriteAllText($link, $text, (New-Object Text.UTF8Encoding $false))
         Refresh-Desktop-Database
         Write-Output "shortcut`t$link"
@@ -397,7 +397,7 @@ function Write-Editor-Entry([string]$folder) {
     $icon = Join-Path $folder "editor/res/MkEditor.png"
     if (-not (Test-Path $exe)) { throw "Editor executable is missing under $folder" }
     if (-not (Test-Path $icon)) { throw "Editor icon is missing under $folder" }
-    $text = "[Desktop Entry]`nType=Application`nName=MkEditor`nComment=Edit and run MealKit projects`nExec=`"$exe`"`nPath=$(Split-Path $exe -Parent)`nIcon=$icon`nTerminal=false`nCategories=Development;`nStartupNotify=true`nStartupWMClass=$(Split-Path $exe -Leaf)`n"
+    $text = "[Desktop Entry]`nType=Application`nName=MkEditor`nComment=Edit and run MealKit Engine projects`nExec=`"$exe`"`nPath=$(Split-Path $exe -Parent)`nIcon=$icon`nTerminal=false`nCategories=Development;`nStartupNotify=true`nStartupWMClass=$(Split-Path $exe -Leaf)`n"
     New-Item -ItemType Directory -Force (Applications-Folder) | Out-Null
     [IO.File]::WriteAllText((Join-Path (Applications-Folder) "mealkit-mkeditor.desktop"), $text, (New-Object Text.UTF8Encoding $false))
     Refresh-Desktop-Database
@@ -426,7 +426,7 @@ function Register([string]$to) {
     $ver = ((& $exe --version | Out-String).Trim() -replace '^MkManager\s+', '')
     $key = Uninstall-Key
     New-Item -Path $key -Force | Out-Null
-    $values = @{ DisplayName = "MkManager"; DisplayVersion = $ver; Publisher = "MealKit"; DisplayIcon = "$exe,0";
+    $values = @{ DisplayName = "MkManager"; DisplayVersion = $ver; Publisher = "MealKit Engine"; DisplayIcon = "$exe,0";
                  InstallLocation = $to; UninstallString = "`"$exe`" --uninstall" }
     foreach ($k in $values.Keys) { New-ItemProperty -Path $key -Name $k -Value $values[$k] -PropertyType String -Force | Out-Null }
     foreach ($k in @("NoModify", "NoRepair")) { New-ItemProperty -Path $key -Name $k -Value 1 -PropertyType DWord -Force | Out-Null }

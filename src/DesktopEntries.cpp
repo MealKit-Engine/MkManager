@@ -142,7 +142,7 @@ bool syncLinuxDesktopEntries(const Catalog& catalog, const std::string& selfExeP
         if (!systemPackage && mkcontract::pathExists(icon)) {
             const std::string text = formatDesktopEntry({
                 .name = "MkManager",
-                .comment = "Install MealKit engines and tools, open projects",
+                .comment = "Install MealKit Engine versions and tools, open projects",
                 .exec = selfExePath,
                 .path = exeDir,
                 .icon = icon,
@@ -163,7 +163,7 @@ bool syncLinuxDesktopEntries(const Catalog& catalog, const std::string& selfExeP
         const std::string exeDir = mkcontract::utf8Of(mkcontract::pathOf(e.editorExe).parent_path());
         const std::string text = formatDesktopEntry({
             .name = "MkEditor",
-            .comment = "Edit and run MealKit projects",
+            .comment = "Edit and run MealKit Engine projects",
             .exec = e.editorExe,
             .path = exeDir,
             .icon = icon,
