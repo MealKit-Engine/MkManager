@@ -333,7 +333,8 @@ void App::openProject(const Project& project) {
         return;
     }
     if (engine->editorExe.empty()) {
-        setStatus(trf("The editor of engine %s is not built yet - build it in Settings > Engines.", engine->version.c_str()), true);
+        setStatus(trf("The editor of engine %s is not built yet.", engine->version.c_str()), true);
+        m_buildOpen = project.directory;
         return;
     }
     // Found by version: point the engine line at this PC's engine, since the project's build.bat builds with that folder

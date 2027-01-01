@@ -418,6 +418,13 @@ void App::finishJob() {
         m_jobOutput = m_job.output();
     }
     reload();
+    // [Build Editor and Open]: the project is the build job's third word
+    if (what == "build" && ok && !word(2).empty())
+        for (const Project& p : m_catalog.projects())
+            if (sameDirectory(p.directory, word(2))) {
+                openProject(p);
+                break;
+            }
     // The engine picked in [Change Engine] is here now: back to that window, which shows what changes
     if (what == "engine" && !m_changeAfterInstall.empty()) {
         const std::string waiting = std::exchange(m_changeAfterInstall, {}), folder = waiting.substr(0, waiting.find('\t'));
@@ -506,6 +513,7 @@ void App::setStatus(const std::string& text, bool error) {
     m_statusTime = ImGui::GetTime();
     m_resumeKey.clear();
     m_statusFolder.clear();
+    m_buildOpen.clear();
 }
 
 // The status strip shows only while a job the user started runs (the start-up toolchain check and release list stay silent),
@@ -682,6 +690,29 @@ void App::header() {
             draw->AddCircleFilled(ImVec2(box.x + button - 5.0f * dpi, box.y + 5.0f * dpi), 3.0f * dpi, ImGui::GetColorU32(theme::warning()));
         }
         ImGui::SetItemTooltip("%s", signedIn ? trf("GitHub: %s", m_toolchain.githubAccount.c_str()).c_str() : tr("GitHub: not signed in"));
+    }
+
+    // Help, left of Jobs: the manual and the shortcuts, which Shift+F1 and F1 open too
+    {
+        const ImVec2 box(origin.x + width - inset - button * 4.0f - 14.0f * dpi, origin.y + 3.0f * dpi);
+        ImGui::SetCursorScreenPos(box);
+        if (ImGui::InvisibleButton("##helpbutton", ImVec2(button, button))) ImGui::OpenPopup("##help");
+        if (ImGui::IsItemHovered()) draw->AddRectFilled(box, ImVec2(box.x + button, box.y + button), ImGui::GetColorU32(theme::gray(3)), theme::kFieldRounding);
+        ImGui::SetItemTooltip("%s", tr("Help"));
+        {
+            theme::FontScope font(theme::kBodyLarge, true);
+            const ImVec2 g = ImGui::CalcTextSize("?");
+            draw->AddText(ImVec2(box.x + (button - g.x) * 0.5f, box.y + (button - g.y) * 0.5f), ImGui::GetColorU32(theme::gray(11)), "?");
+        }
+        // The window has no padding or spacing of its own here
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * dpi, 8.0f * dpi));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * dpi, 8.0f * dpi));
+        if (ImGui::BeginPopup("##help")) {
+            if (ImGui::MenuItem(tr("Manual"), "Shift+F1")) m_shell.openManual();
+            if (ImGui::MenuItem(tr("Keyboard Shortcuts"), "F1")) m_shell.showShortcuts();
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleVar(2);
     }
 
     // Jobs, left of the profile: the last finished ones with their output; a dot after a failure nobody looked at
@@ -1056,6 +1087,10 @@ void App::projectsTab() {
             if (!sameDirectory(p.directory, folder)) continue;
             if (!p.valid && action != RowAction::Locate && action != RowAction::Tags) break; // a missing project can only be found again
             if (action == RowAction::Open) openProject(p);
+            else if (action == RowAction::BuildAndOpen) {
+                if (const Engine* engine = m_catalog.engineFor(p); engine && engine->editorExe.empty()) buildEditor(engine->directory, p.directory);
+                else openProject(p);
+            }
             else if (action == RowAction::Sync) startSync(p);
             else if (action == RowAction::Share) {
                 m_shareFolder = p.directory;
