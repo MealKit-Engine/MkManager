@@ -583,6 +583,7 @@ int main(int argc, char** argv) {
     std::string templateFolder, duplicateFolder, copyName, tagsFolder, tagsText, rowDialog, rowDialogFolder;
     bool setTags = false;
     std::vector<std::string> drops;
+    SDL_setenv_unsafe("NO_COLOR", "1", 0); // PowerShell's errors go into the job list and the log, not a terminal: no color codes
     int jobsNumber = -1;
     bool jobsDialog = false;
     std::map<std::string, bool> syncChoices;

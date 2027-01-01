@@ -307,18 +307,25 @@ void App::editorCard(ImVec2 pos, ImVec2 size, const Project* project) {
         }
         right -= 6.0f * dpi;
     }
-    const std::string label = ready ? tr("Open") : release ? trf("Install Engine %s", release->version.c_str()) : std::string(tr("Engines"));
-    const char* glyph = ready ? kIconLaunch : release ? kIconDownload : kIconSettings;
+    const bool build = engine && !ready; // the editor is compiled here, as on the project's row
+    const std::string label = ready ? tr("Open") : build ? std::string(project ? tr("Build Editor and Open") : tr("Build Editor")) : release ? trf("Install Engine %s", release->version.c_str()) : std::string(tr("Engines"));
+    const char* glyph = ready ? kIconLaunch : build ? kIconBuild : release ? kIconDownload : kIconSettings;
     right -= actionWidth(glyph, label);
     ImGui::SetCursorScreenPos(ImVec2(right, bottomY));
-    ImGui::BeginDisabled(release && !ready && jobState(jobKey({"engine", release->version})) != JobState::None);
-    const std::string tip = ready && project ? trf("Opens with %s", project->name.c_str()) : std::string();
-    if (actionButton(glyph, label, !ready && release, tip.empty() ? nullptr : tip.c_str())) {
+    const bool queued = build && (jobState(jobKey({"build", engine->directory})) != JobState::None ||
+                                  (project && jobState(jobKey({"build", engine->directory, project->directory})) != JobState::None));
+    ImGui::BeginDisabled(queued || (release && !ready && jobState(jobKey({"engine", release->version})) != JobState::None));
+    const std::string tip = ready && project ? trf("Opens with %s", project->name.c_str())
+                            : build          ? std::string(tr("This engine's editor is not built yet. The first build takes a while."))
+                                             : std::string();
+    if (actionButton(glyph, label, build || (!ready && release), tip.empty() ? nullptr : tip.c_str())) {
         if (ready && project) {
             openProject(*project);
         } else if (ready) {
             std::string error;
             if (!launchDetached({engine->editorExe}, error)) setStatus(trf("Cannot start %s: %s", kEditor.name, error.c_str()), true);
+        } else if (build) {
+            buildEditor(engine->directory, project ? project->directory : std::string());
         } else if (release) {
             requestEngineInstall(*release);
         } else {
