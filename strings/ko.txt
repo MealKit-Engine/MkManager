@@ -544,6 +544,7 @@ Support = 지원
 Learn = 배우기
 The editor and the tools use these too. = 에디터와 도구도 이 설정을 써요.
 The editor of engine %s is not built yet. = 엔진 %s의 에디터가 아직 빌드되지 않았어요.
+This engine's editor is not built yet. The first build takes a while. = 이 엔진의 에디터는 아직 빌드되지 않았어요. 첫 빌드는 시간이 걸려요.
 Build Editor and Open = 에디터 빌드 후 열기
 Building the editor... = 에디터 빌드 중...
 This engine's editor is not built yet. The first build takes a while; the project opens when it is done. = 이 엔진의 에디터가 아직 빌드되지 않았어요. 첫 빌드는 시간이 걸리고, 끝나면 프로젝트가 열려요.
