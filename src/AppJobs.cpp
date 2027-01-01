@@ -29,6 +29,7 @@ bool App::startJob(mkkit::JobSpec spec) {
     if (!m_job.start(std::move(spec))) return false;
     m_status.clear();
     m_resumeKey.clear();
+    m_buildOpen.clear();
     m_jobOutput.clear();
     return true;
 }
@@ -82,7 +83,7 @@ void App::restartJob(const std::string& key) {
             if (sameDirectory(p.directory, word(1))) return startSync(p);
         setStatus(trf("%s is not in the project list any more", word(1).c_str()), true);
     } else if (words[0] == "build") {
-        buildEditor(word(1));
+        buildEditor(word(1), word(2));
     } else if (words[0] == "export") {
         startBuild(word(1), word(2));
     }
@@ -120,6 +121,13 @@ void App::statusBar() {
             ImGui::EndPopup();
         }
     }
+    if (!m_buildOpen.empty()) {
+        ImGui::SameLine();
+        if (actionButton(kIconBuild, tr("Build Editor and Open"), true)) {
+            requestRow(std::exchange(m_buildOpen, {}), RowAction::BuildAndOpen);
+            m_page = Page::Projects;
+        }
+    }
     if (!m_resumeKey.empty()) {
         ImGui::SameLine();
         const char* name = m_statusError ? tr("Try Again") : tr("Resume");
@@ -135,6 +143,7 @@ void App::statusBar() {
             m_status.clear();
             m_resumeKey.clear();
             m_statusFolder.clear();
+            m_buildOpen.clear();
         }
     }
 }

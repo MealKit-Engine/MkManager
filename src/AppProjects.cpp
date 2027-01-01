@@ -258,6 +258,17 @@ void App::projectList(bool busy) {
             action = RowAction::ChangeEngine;
             actionTip = tr("Made with another engine version. Shows what changes before it does anything.");
         }
+        if (!actionGlyph && p.valid && engine && engine->editorExe.empty()) {
+            if (const JobState job = jobState(jobKey({"build", engine->directory})); job != JobState::None) {
+                state = job == JobState::Waiting ? tr("Waiting") : tr("Building the editor...");
+                stateColor = theme::gray(11);
+            } else {
+                actionGlyph = kIconBuild;
+                actionLabel = tr("Build Editor and Open");
+                action = RowAction::BuildAndOpen;
+                actionTip = tr("This engine's editor is not built yet. The first build takes a while; the project opens when it is done.");
+            }
+        }
         const bool installs = actionGlyph && action == RowAction::InstallEngine; // waits its turn behind another job
         if (installs) {
             const Release* release = releaseFor(p);
@@ -438,14 +449,15 @@ void App::takeDrops() {
     reload();
 }
 
-void App::buildEditor(const std::string& engine) {
+void App::buildEditor(const std::string& engine, const std::string& project) {
     // No console, so it runs in the system code page (matches ninja's /showIncludes prefix)
 #ifdef _WIN32
     std::vector<std::string> args = {"cmd.exe", "/d", "/c", pathJoin(engine, "build.bat"), "Editor"};
 #else
     std::vector<std::string> args = powershellArgs(pathJoin(engine, "build.ps1"), {"Editor"});
 #endif
-    startJob(jobSpec(tr("Editor build"), std::move(args), mkkit::StopMode::Kill, jobKey({"build", engine}))); // what is compiled stays, the next build goes on
+    // What is compiled stays, the next build goes on. The project is part of the key, so [Try Again] opens it too
+    startJob(jobSpec(tr("Editor build"), std::move(args), mkkit::StopMode::Kill, project.empty() ? jobKey({"build", engine}) : jobKey({"build", engine, project})));
 }
 
 // Off the list; projects bring back the engine they name, so one in use stays

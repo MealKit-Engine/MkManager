@@ -322,7 +322,9 @@ private:
     void statusBar();
     void openProject(const Project& project);
     void installEngine(const std::string& version, const std::vector<std::string>& tools = {});
-    void buildEditor(const std::string& engine);
+    // project: opened in the editor when the build ends well
+    void buildEditor(const std::string& engine, const std::string& project = {});
+    std::string m_buildOpen; // the strip offers [Build Editor and Open] for this project (its editor is not built)
     void engineMenu(const Engine& e, const std::vector<std::string>& users);
     std::string m_pendingEngineRemove; // picked while the table is drawn
     std::vector<std::string> m_drops;
@@ -397,7 +399,7 @@ private:
     std::string m_pendingFavorite;
     bool m_pendingFavoriteOn = false;
     // Row actions (the row's buttons, Enter, double-click and the menu), run after the list is drawn
-    enum class RowAction { Open, ChangeEngine, InstallEngine, FindEngine, Locate, Sync, Locks, History, Share, BackToMain, Duplicate, Archive, Tags, Size, Export, Play, Code, SaveTemplate };
+    enum class RowAction { Open, ChangeEngine, InstallEngine, FindEngine, Locate, Sync, Locks, History, Share, BackToMain, Duplicate, Archive, Tags, Size, Export, Play, Code, SaveTemplate, BuildAndOpen };
     std::string m_pendingAction;
     RowAction m_pendingKind = RowAction::Open;
     void requestRow(const std::string& folder, RowAction kind) {
