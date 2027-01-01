@@ -569,7 +569,59 @@ bool onSomeDisplay(const Placement& p) {
 
 } // namespace
 
+namespace {
+
+// --help. Windows: these are programs without a console, and SDL_Log reaches the one they were started from
+const char* const kHelp = R"HELP(Usage: MkManager [options]
+
+Window:
+  --engine <folder>       the engine to use
+  --lang <code>           language of this run (en, ko, ...)
+  --theme <name>          dark, light, contrast or system
+  --ui-scale <percent>    size of text and controls;  --text-size <percent>
+  --size <w>x<h>          window size
+  --frames <n>            quit after n frames;  --capture <png> saves the last one
+  --click <x>,<y>, --press <key>   with --frames: input for screen checks
+  --version               print the version
+  --help, -h              print this
+
+Without a window:
+  --list                  projects, engines and tools
+  --new <name> --path <folder> [--template arena|empty|empty2d|coop|racing|<repo or folder>] [--modules a,b]
+  --get <git address> [--path <folder>]   clone a game and install its engine
+  --import <project folder>,  --remove-engine <engine folder>
+  --open <project folder>             open it in its engine's editor
+  --duplicate <folder> --name <new name> [--path <folder>]
+  --save-template <folder> --name <name>
+  --tags <folder> [<tag,tag>]         print or set tags ("" clears them)
+  --jobs [<number>]                   the last finished jobs, or one with its output
+  --sync <folder> [--mine <file>]... [--received <file>]...,  --sync-abort <folder>
+  --locks <folder>, --lockable <folder>, --lock <folder> <path>, --unlock <folder> <path> [--force]
+  --history <folder> [<path>] [--limit <n>], --history-files <folder> <hash>
+  --restore <folder> <hash> [<path>]
+  --share <folder> [--title <text>],  --back-to-main <folder>
+  --releases, --install-engine <version>, --install-tool <name>
+  --login, --logout       GitHub sign-in for git
+  --uninstall [--yes]
+)HELP";
+
+bool printedHelp(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--help") != 0 && std::strcmp(argv[i], "-h") != 0) continue;
+#ifdef _WIN32
+        SDL_Log("%s", kHelp);
+#else
+        std::fputs(kHelp, stdout);
+#endif
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
+    if (printedHelp(argc, argv)) return 0;
     std::string engine, newName, newPath, newTemplate, newModules, open;
     mkkit::CommonArgs common; // --frames, --capture, --lang (mkkit/AppFrame.h)
     bool support = false, learn = false, list = false, releases = false, enginesTab = false, toolsTab = false, settings = false, newDialog = false, noLaunch = false, uninstall = false, assumeYes = false, getDialog = false, loginOnly = false, logoutOnly = false, loginDialog = false, accountDialog = false, updated = false;
