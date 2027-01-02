@@ -104,7 +104,7 @@ $platform = if ($onLinux) { "linux-x64" } else { "windows-x64" }
 $sep = [string][IO.Path]::DirectorySeparatorChar
 $exeName = if ($onLinux) { "MkManager" } else { "MkManager.exe" }
 $oldName = if ($onLinux) { "MkManager.old" } else { "MkManager.old.exe" }
-$packageFiles = @($exeName, "FluentSystemIcons-Regular.ttf", "Pretendard-Regular.ttf", "Pretendard-SemiBold.ttf", "Pretendard-OFL.txt", "install.ps1", "LICENSE") # what a Manager package holds besides SETUP
+$packageFiles = @($exeName, "FluentSystemIcons-Regular.ttf", "Pretendard-Regular.ttf", "Pretendard-SemiBold.ttf", "Pretendard-OFL.txt", "install.ps1", "LICENSE", "THIRD_PARTY_NOTICES.txt") # what a Manager package holds besides SETUP
 if ($onLinux) { $packageFiles += "MkManager.png" } # the .desktop entry's icon (Windows takes it from the exe)
 # Copies a Manager package's files over an installed one: the names above and the language files (strings/, strings/mkkit/)
 function Copy-ManagerFiles([string]$source, [string]$target, [switch]$WithoutExe) {

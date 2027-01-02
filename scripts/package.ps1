@@ -28,6 +28,7 @@ Copy-Item (Join-Path $repo "third_party/pretendard/LICENSE") (Join-Path $stage "
 if ($onLinux) { Copy-Item (Join-Path $repo "res/MkManager.png") $stage } # the .desktop entry's icon
 Copy-Item (Join-Path $repo "scripts/install.ps1") $stage
 Copy-Item (Join-Path $repo "LICENSE") $stage
+Copy-Item (Join-Path $repo "THIRD_PARTY_NOTICES.txt") $stage # the licenses of what it links and ships
 [IO.File]::WriteAllText((Join-Path $stage "SETUP"), "Run $(Split-Path $exe -Leaf) to install MkManager.`n")
 
 $zip = Join-Path $Out "mkmanager-$version-$platform.zip"

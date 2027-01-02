@@ -4,7 +4,7 @@
 #   cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 #   cmake --install build --prefix "%LOCALAPPDATA%\MealKit\manager"   (the editor launches this when opened without a project)
 cmake_minimum_required(VERSION 3.25)
-project(MkManager VERSION 0.18.3 LANGUAGES C CXX)
+project(MkManager VERSION 0.18.4 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -136,4 +136,14 @@ if(WIN32)
     target_sources(MkManager PRIVATE res/MkManager.rc) # app icon (engine docs/TOOL_DESIGN.md section 5)
     # rc.exe reports no dependencies: without this a regenerated icon never reaches the exe
     set_source_files_properties(res/MkManager.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/MkManager.ico")
+endif()
+
+# Licenses of everything linked or bundled (tools/gen_notices.ps1 writes the file): beside the program, so every package has it
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt ${CMAKE_BINARY_DIR}/bin/THIRD_PARTY_NOTICES.txt COPYONLY)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt DESTINATION .)
+find_program(MK_POWERSHELL NAMES pwsh powershell)
+if(MK_POWERSHELL) # fails when a dependency has no license entry or the file is out of date
+    add_test(NAME mkmanager_notices COMMAND ${MK_POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_notices.ps1 -Check)
+else()
+    message(STATUS "No PowerShell: the mkmanager_notices test is left out")
 endif()
