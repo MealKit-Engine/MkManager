@@ -116,3 +116,10 @@ Review: the project menu's [Share for review...] (`--share <folder> [--title <te
 Settings has a shared build cache: a ccache storage address (`http://host:8080|layout=bazel`, `file:/mnt/team/ccache`, kept as `buildCache` in manager_settings.txt) that every build the Manager starts inherits as `CCACHE_REMOTE_STORAGE` (a value already in the environment wins). Linux/macOS builds use ccache (cmake/MealKit.cmake); MSVC builds on Windows don't, so there it changes nothing.
 
 The header's profile circle (left of Settings) shows the GitHub account git signs in with (its public picture, cached in the user folder; `install.ps1 avatar`) and opens the account window: sign in, sign out (`--logout`, `install.ps1 logout`) and git. `--account-dialog` is for screen checks.
+
+## Third-party notices
+
+`THIRD_PARTY_NOTICES.txt` holds the licenses of everything the program links or ships; every package has it. It is written by
+`pwsh -NoProfile -File tools/gen_notices.ps1` from `third_party/<lib>/mealkit.txt` and the libraries' own license files, never by hand.
+A new library needs that `mealkit.txt`; the `mkmanager_notices` test fails without it, or when the file is out of date (also after copying in
+another version of MkKit or another library of ours).
